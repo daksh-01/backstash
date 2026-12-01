@@ -62,7 +62,6 @@ topics:
   backup-alerts:
     email: [ops@example.com, oncall@example.com]
     webhook: ["https://hooks.example.com/backstash"]
-    unsubscribe_url: https://example.com/unsubscribe   # optional
 alarm:
   topics: [backup-alerts]
   threshold: 2          # two failed backups in a row
@@ -70,7 +69,7 @@ alarm:
 
 ### Alarm email
 
-One per email subscriber, so the unsubscribe line names only that address:
+One per email subscriber, so the footer names only that address:
 
 ```
 Subject: ALARM: "myapp-prod-backup" on server-1
@@ -105,13 +104,9 @@ State Change Actions:
 - INSUFFICIENT_DATA:
 
 --
-If you wish to stop receiving notifications from this topic, remove ops@example.com from
-topics.backup-alerts.email in config.yml on server-1.
+To stop receiving notifications from this topic, ask whoever manages backstash on server-1 to
+remove ops@example.com from topics.backup-alerts.email in config.yml.
 ```
-
-With `unsubscribe_url` set, the footer links `<unsubscribe_url>?endpoint=<address>&topic=<name>` instead
-and the email carries a matching `List-Unsubscribe` header. backstash does not host that page: point it
-at whatever handles your list (a form, a ticket queue), and remove the address from `config.yml`.
 
 ### Webhook
 

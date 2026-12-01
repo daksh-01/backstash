@@ -191,7 +191,6 @@ topics:
   backup-alerts:
     email: [ops@example.com]
     webhook: ["https://hooks.example.com/x"]
-    unsubscribe_url: https://example.com/unsub
   quiet: {webhook: ["https://hooks.example.com/y"]}
 alarm: {topics: [backup-alerts], threshold: 2, state_dir: /tmp/alarms}
 `)
@@ -225,7 +224,7 @@ func TestTopicProblemsAreReported(testState *testing.T) {
 topics:
   Bad_Name: {webhook: ["https://x"]}
   empty: {}
-  mail: {email: ["not-an-address", "a@b.com, c@d.com"], unsubscribe_url: "ftp://x"}
+  mail: {email: ["not-an-address", "a@b.com, c@d.com"]}
   hooks: {webhook: ["ftp://x"]}
 alarm: {topics: [missing], threshold: -1}
 `)
@@ -236,7 +235,7 @@ alarm: {topics: [missing], threshold: -1}
 	}
 	for _, want := range []string{
 		`topic "Bad_Name"`, "topics.empty has no subscribers", "topics.mail has email subscribers but smtp.host is not set",
-		`topics.mail.email "not-an-address"`, `topics.mail.email "a@b.com, c@d.com"`, "topics.mail.unsubscribe_url",
+		`topics.mail.email "not-an-address"`, `topics.mail.email "a@b.com, c@d.com"`,
 		"topics.hooks.webhook must start with", "alarm.threshold must be >= 1", `alarm.topics: no topic "missing"`,
 		`alarm_topics: no topic "nope"`,
 	} {

@@ -45,7 +45,6 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `max_prune` | `10` | Most backups one prune may delete before it refuses. `0` = no limit |
 | `topics.<name>.email` | | Email subscribers of a topic; each gets its own copy. Needs `smtp` |
 | `topics.<name>.webhook` | | Webhook subscribers; each gets a JSON POST |
-| `topics.<name>.unsubscribe_url` | | Linked in each email (and sent as `List-Unsubscribe`) with `?topic=&endpoint=` added |
 | `alarm.topics` | | Topics told when the backup alarm changes state. Unset = no alarm. See [Alerts](alerts.md#backup-alarm) |
 | `alarm.threshold` | `1` | Consecutive failed backups that put the alarm in `ALARM` |
 | `alarm.state_dir` | `~/.local/state/backstash/alarms` | Private folder holding each alarm's state |

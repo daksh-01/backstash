@@ -143,9 +143,6 @@ type Host struct {
 type Topic struct {
 	Email   []string `yaml:"email"`   // one email per address (needs smtp)
 	Webhook []string `yaml:"webhook"` // JSON POST per URL
-	// UnsubscribeURL, if set, is linked in each email (and sent as List-Unsubscribe) with
-	// ?topic=<name>&endpoint=<address> appended. Without it the email says how to unsubscribe in config.
-	UnsubscribeURL string `yaml:"unsubscribe_url"`
 }
 
 // Alarm is the backup-failure alarm: ALARM after Threshold consecutive failed backups, OK on the
@@ -486,9 +483,6 @@ func (host *Host) validateTopics(probs *problems) {
 			if !isHTTPURL(hook) {
 				probs.addf("topics.%s.webhook must start with http:// or https:// (got %q)", name, hook)
 			}
-		}
-		if topic.UnsubscribeURL != "" && !isHTTPURL(topic.UnsubscribeURL) {
-			probs.addf("topics.%s.unsubscribe_url must start with http:// or https:// (got %q)", name, topic.UnsubscribeURL)
 		}
 	}
 	if host.Alarm.Threshold < 0 {

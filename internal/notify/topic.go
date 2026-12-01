@@ -17,12 +17,11 @@ import (
 )
 
 // Topic is a named list of subscribers. Every subscriber gets its own copy of each message, so an
-// email's unsubscribe link names only that address.
+// email's unsubscribe line names only that address.
 type Topic struct {
-	Name           string
-	Email          []string
-	Webhook        []string
-	UnsubscribeURL string
+	Name    string
+	Email   []string
+	Webhook []string
 }
 
 // AlarmMessage is one alarm state change, with what is needed to explain it.
@@ -81,22 +80,6 @@ func stamp(when time.Time) string {
 	return when.UTC().Format("Monday 02 January, 2006 15:04:05 MST")
 }
 
-// unsubscribeLink is topic.UnsubscribeURL with ?topic=&endpoint= added, or "" when none is set.
-func unsubscribeLink(topic Topic, endpoint string) string {
-	if topic.UnsubscribeURL == "" {
-		return ""
-	}
-	parsed, err := url.Parse(topic.UnsubscribeURL)
-	if err != nil {
-		return ""
-	}
-	query := parsed.Query()
-	query.Set("topic", topic.Name)
-	query.Set("endpoint", endpoint)
-	parsed.RawQuery = query.Encode()
-	return parsed.String()
-}
-
 // AlarmBody renders the alarm email text, laid out like a CloudWatch alarm notification.
 func AlarmBody(msg AlarmMessage, topic Topic, endpoint string) string {
 	change := msg.Change
@@ -137,11 +120,7 @@ func AlarmBody(msg AlarmMessage, topic Topic, endpoint string) string {
 	fmt.Fprintf(&builder, "- OK: %s\n- ALARM: %s\n- INSUFFICIENT_DATA:\n", topics, topics)
 
 	builder.WriteString("\n\n--\n")
-	if link := unsubscribeLink(topic, endpoint); link != "" {
-		fmt.Fprintf(&builder, "If you wish to stop receiving notifications from this topic, please visit the link below to unsubscribe:\n%s\n", link)
-	} else {
-		fmt.Fprintf(&builder, "If you wish to stop receiving notifications from this topic, remove %s from topics.%s.email in config.yml on %s.\n", endpoint, topic.Name, msg.Host)
-	}
+	fmt.Fprintf(&builder, "To stop receiving notifications from this topic, ask whoever manages backstash on %s to remove %s from topics.%s.email in config.yml.\n", msg.Host, endpoint, topic.Name)
 	builder.WriteString("\nThis message was sent by backstash. Replies are not read.\n")
 	return builder.String()
 }
@@ -151,9 +130,6 @@ func (mailer *Mail) BuildAlarmMail(msg AlarmMessage, topic Topic, endpoint strin
 	var out bytes.Buffer
 	fmt.Fprintf(&out, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n",
 		oneLine(mailer.sender()), oneLine(endpoint), AlarmSubject(msg), now.Format(time.RFC1123Z))
-	if link := unsubscribeLink(topic, endpoint); link != "" {
-		fmt.Fprintf(&out, "List-Unsubscribe: <%s>\r\n", oneLine(link))
-	}
 	out.WriteString("Content-Type: text/plain; charset=\"utf-8\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 	qp := quotedprintable.NewWriter(&out)
 	_, _ = qp.Write([]byte(AlarmBody(msg, topic, endpoint)))

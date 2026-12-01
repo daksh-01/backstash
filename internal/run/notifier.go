@@ -70,7 +70,7 @@ func newAlarmNotifier(cfg *config.Config, app *config.App, sec secrets.Set) *Ala
 	}
 	for _, name := range names {
 		topic := cfg.Host.Topics[name]
-		alarmNotifier.Topics = append(alarmNotifier.Topics, notify.Topic{Name: name, Email: topic.Email, Webhook: topic.Webhook, UnsubscribeURL: topic.UnsubscribeURL})
+		alarmNotifier.Topics = append(alarmNotifier.Topics, notify.Topic{Name: name, Email: topic.Email, Webhook: topic.Webhook})
 	}
 	if smtpConfig := cfg.Host.SMTP; smtpConfig.Host != "" {
 		user, _ := sec.Get(SecretSMTPUser)

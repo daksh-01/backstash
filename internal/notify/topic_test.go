@@ -48,20 +48,19 @@ func TestAlarmBodyReadsLikeAnAlarmNotification(testState *testing.T) {
 	}
 }
 
-func TestAlarmMailHasPerSubscriberUnsubscribeLink(testState *testing.T) {
-	topic := Topic{Name: "backup-alerts", UnsubscribeURL: "https://example.com/unsub?src=mail"}
+func TestAlarmMailFooterNamesTheSubscriber(testState *testing.T) {
+	topic := Topic{Name: "backup-alerts"}
 	raw := string((&Mail{From: "bot@example.com"}).BuildAlarmMail(alarmMessage(), topic, "a+b@example.com", time.Now()))
 	headers, encoded, _ := strings.Cut(raw, "\r\n\r\n")
 	decoded, err := io.ReadAll(quotedprintable.NewReader(strings.NewReader(encoded)))
 	if err != nil {
 		testState.Fatal(err)
 	}
-	link := "https://example.com/unsub?endpoint=a%2Bb%40example.com&src=mail&topic=backup-alerts"
-	if !strings.Contains(headers, "List-Unsubscribe: <"+link+">") || !strings.Contains(headers, "To: a+b@example.com") {
+	if !strings.Contains(headers, "To: a+b@example.com") {
 		testState.Errorf("headers:\n%s", headers)
 	}
-	if !strings.Contains(string(decoded), "please visit the link below to unsubscribe:\r\n"+link) {
-		testState.Errorf("no unsubscribe link:\n%s", decoded)
+	if !strings.Contains(string(decoded), "remove a+b@example.com from topics.backup-alerts.email in config.yml") {
+		testState.Errorf("no unsubscribe instruction:\n%s", decoded)
 	}
 }
 
