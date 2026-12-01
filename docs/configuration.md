@@ -33,7 +33,7 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `smtp.host` / `smtp.port` | / `587` | Port 465 uses implicit TLS |
 | `smtp.tls` | `true` | STARTTLS on any port other than 465 |
 | `smtp.from` | `SMTP_USER` | Must be an address your provider lets you send as |
-| `alert_email_to` | | Who gets failure emails. Required if `smtp.host` is set |
+| `alert_email_to` | | Who gets failure emails. Required if `smtp.host` is set, unless a topic has email subscribers |
 | `retention_days` | `30` | Host default. `0` turns pruning off |
 | `shared_secrets_path` | `/backstash/shared` | Infisical folder every app reads first |
 | `staging_dir` | `~/.local/state/backstash/staging` | Private (0700) local folder backups are written to before upload |
@@ -43,6 +43,11 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `metrics_dir` | | Writes Prometheus textfile metrics here (node_exporter textfile collector) |
 | `secrets_cache_days` | `0` (off) | If the secrets provider is down, reuse the last good secrets up to this many days old |
 | `max_prune` | `10` | Most backups one prune may delete before it refuses. `0` = no limit |
+| `topics.<name>.email` | | Email subscribers of a topic; each gets its own copy. Needs `smtp` |
+| `topics.<name>.webhook` | | Webhook subscribers; each gets a JSON POST |
+| `alarm.topics` | | Topics told when the backup alarm changes state. Unset = no alarm. See [Alerts](alerts.md#backup-alarm) |
+| `alarm.threshold` | `1` | Consecutive failed backups that put the alarm in `ALARM` |
+| `alarm.state_dir` | `~/.local/state/backstash/alarms` | Private folder holding each alarm's state |
 
 ## `apps.d/<app>-<env>.yml`
 
@@ -55,6 +60,7 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `retention_days` | no | Overrides the host value. `0` disables pruning for this app |
 | `slack_channel` | no | Overrides the host channel |
 | `heartbeat_url`, `age_recipient` | no | Override the host values |
+| `alarm_topics` | no | Overrides `alarm.topics` for this app. `[]` turns the alarm off for it |
 
 ### `postgres`
 

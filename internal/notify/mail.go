@@ -145,13 +145,23 @@ func (mailer *Mail) SendFailure(ctx context.Context, rep report.Report, runLog s
 	if !rep.Failed() {
 		return nil
 	}
-	var recipients []string
-	for _, recipient := range strings.Split(mailer.To, ",") {
-		recipient = strings.TrimSpace(recipient)
-		if recipient != "" {
-			recipients = append(recipients, recipient)
+	return mailer.deliver(ctx, mailer.To, func(now time.Time) []byte { return mailer.BuildMail(rep, runLog, now) })
+}
+
+// splitAddresses splits a comma-separated address list, dropping blanks.
+func splitAddresses(list string) []string {
+	var out []string
+	for _, address := range strings.Split(list, ",") {
+		if address = strings.TrimSpace(address); address != "" {
+			out = append(out, address)
 		}
 	}
+	return out
+}
+
+// deliver sends one message to every address in to (comma-separated) over one SMTP session.
+func (mailer *Mail) deliver(ctx context.Context, to string, build func(time.Time) []byte) error {
+	recipients := splitAddresses(to)
 	if len(recipients) == 0 {
 		return errors.New("email: no valid recipient addresses in alert_email_to")
 	}
@@ -186,7 +196,7 @@ func (mailer *Mail) SendFailure(ctx context.Context, rep report.Report, runLog s
 	if err != nil {
 		return fmt.Errorf("email: %w", err)
 	}
-	if _, err := dataWriter.Write(mailer.BuildMail(rep, runLog, time.Now())); err != nil {
+	if _, err := dataWriter.Write(build(time.Now())); err != nil {
 		return fmt.Errorf("email: %w", err)
 	}
 	if err := dataWriter.Close(); err != nil {

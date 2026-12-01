@@ -30,6 +30,7 @@ Commands:
   prune    <app> [--env prod] [--dry-run] [--force]
   verify   <app> [--env prod]     download the newest backups and prove they are readable
   validate [app] [--env prod]     check config, secrets, tools and the bucket; writes nothing
+  alarms                          backup-failure alarm state (OK / ALARM) of every app
   version
 
 Config lives in --config-dir (default $BACKSTASH_CONFIG_DIR, else ~/.config/backstash):

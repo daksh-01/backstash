@@ -51,6 +51,8 @@ func (client *cli) dispatch(ctx context.Context, cmd string, opts options) int {
 			}
 			return 0
 		})
+	case "alarms":
+		return client.alarms()
 	case "restore":
 		// restore needs two positional args (app and kind) so it handles its own
 		// argument validation instead of going through withOneApp.

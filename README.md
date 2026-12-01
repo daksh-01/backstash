@@ -61,7 +61,7 @@ Schedule `backup` with cron or a systemd timer; see [Install](docs/install.md).
 | [Usage](docs/usage.md)                        | Commands, flags and exit codes                                      |
 | [How it works](docs/how-it-works.md)          | Flow diagrams: backup, restore, retention, alerts                   |
 | [Operations](docs/operations.md)              | Restore safely, encryption, pruning, metrics, upgrade, troubleshoot |
-| [Alerts](docs/alerts.md)                      | The Slack card, the failure email, and the Slack app manifest       |
+| [Alerts](docs/alerts.md)                      | Slack card, failure email, backup alarm topics, Slack app manifest  |
 | [Deploy with Ansible](docs/ansible-deploy.md) | Install and configure it on many servers                            |
 | [Development](docs/development.md)            | Tests, package layout, releasing                                    |
 
