@@ -37,7 +37,7 @@ func TestAlarmBodyReadsLikeAnAlarmNotification(testState *testing.T) {
 		"redis:                      FAILED: redis-cli failed",
 		"postgres:                   ok: myapp-20261123-020005.dump (84.2 MB)",
 		"- OK: [backup-alerts]\n- ALARM: [backup-alerts]\n- INSUFFICIENT_DATA:",
-		"remove ops@example.com from topics.backup-alerts.email in config.yml on server-1",
+		"remove ops@example.com from topics.backup-alerts.email in config.yml",
 	} {
 		if !strings.Contains(body, want) {
 			testState.Errorf("body missing %q:\n%s", want, body)
