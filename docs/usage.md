@@ -18,6 +18,7 @@ backstash prune myapp
 | `prune <app> [--dry-run] [--force]` | Apply retention without taking a backup. `--dry-run` lists what would go and deletes nothing. A prune that would delete more than `max_prune` backups refuses unless `--force`. |
 | `verify <app>` | Download the newest backup of each target and prove it is readable. Alerts on failure. |
 | `validate [app]` | Config, secrets, installed tools, running containers, bucket access. |
+| `alarms` | Backup alarm of every app: state (`OK`, `ALARM`, `INSUFFICIENT_DATA`), since when, last run, topics. Reads local state only. |
 | `version` | Print the version. |
 
 `--env` defaults to `prod`. `--config-dir` defaults to `$BACKSTASH_CONFIG_DIR`, else `~/.config/backstash`.

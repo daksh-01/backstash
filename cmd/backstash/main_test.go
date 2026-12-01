@@ -13,7 +13,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"backstash/internal/alarm"
 	"backstash/internal/config"
 	"backstash/internal/report"
 	"backstash/internal/run"
@@ -243,5 +245,35 @@ func TestFinishPrintsEachTargetAndSetsTheExitCode(testState *testing.T) {
 	cliApp, out = newCLI()
 	if code := cliApp.finish(context.Background(), run.Notifier{}, cancelled); code != 1 || !strings.Contains(out.String(), "FAILED: cancelled") {
 		testState.Errorf("cancelled: exit=%d out=%q", code, out)
+	}
+}
+
+func TestAlarmsShowsEachAppsState(testState *testing.T) {
+	dir := configDir(testState, "http://127.0.0.1:1")
+	stateDir := filepath.Join(testState.TempDir(), "alarms")
+	host := "s3: {endpoint: \"http://127.0.0.1:1\", region: us-east-1}\n" +
+		"topics: {backup-alerts: {webhook: [\"https://hooks.example.com/x\"]}}\n" +
+		"alarm: {topics: [backup-alerts], state_dir: " + stateDir + "}\n"
+	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte(host), 0o600); err != nil {
+		testState.Fatal(err)
+	}
+	other := "app: other\nbucket: b\nsecrets_path: /x\nalarm_topics: []\npostgres: {mode: docker, container: pg, user: u, database: d}\n"
+	if err := os.WriteFile(filepath.Join(dir, "apps.d", "other-prod.yml"), []byte(other), 0o600); err != nil {
+		testState.Fatal(err)
+	}
+	if _, err := (alarm.Store{Dir: stateDir}).Record("myapp-prod-backup", alarm.Datapoint{Time: time.Date(2026, 12, 1, 23, 7, 20, 0, time.UTC), Failed: true}, 1); err != nil {
+		testState.Fatal(err)
+	}
+	code, out, errOutput := invoke("--config-dir", dir, "alarms")
+	if code != 0 {
+		testState.Fatalf("code %d: %s", code, errOutput)
+	}
+	for _, want := range []string{"myapp-prod-backup", "ALARM", "2026-12-01T23:07:20Z", "failed (01/12/26 23:07:20)", "backup-alerts", "other-prod-backup", "(no alarm_topics)"} {
+		if !strings.Contains(out, want) {
+			testState.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	if code, _, _ := invoke("--config-dir", testState.TempDir(), "alarms"); code != 1 {
+		testState.Errorf("missing config: code %d", code)
 	}
 }

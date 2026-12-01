@@ -134,6 +134,26 @@ type Host struct {
 	MetricsDir        string `yaml:"metrics_dir"`        // write Prometheus textfile metrics here
 	SecretsCacheDays  int    `yaml:"secrets_cache_days"` // reuse last-good secrets for this long if the provider is down; 0 = off
 	MaxPrune          *int   `yaml:"max_prune"`          // most backups one prune may delete (default 10, 0 = no limit)
+
+	Topics map[string]Topic `yaml:"topics"` // named subscriber lists for alarm notifications
+	Alarm  Alarm            `yaml:"alarm"`
+}
+
+// Topic is a named list of subscribers, like an SNS topic: every subscriber hears every message.
+type Topic struct {
+	Email   []string `yaml:"email"`   // one email per address (needs smtp)
+	Webhook []string `yaml:"webhook"` // JSON POST per URL
+	// UnsubscribeURL, if set, is linked in each email (and sent as List-Unsubscribe) with
+	// ?topic=<name>&endpoint=<address> appended. Without it the email says how to unsubscribe in config.
+	UnsubscribeURL string `yaml:"unsubscribe_url"`
+}
+
+// Alarm is the backup-failure alarm: ALARM after Threshold consecutive failed backups, OK on the
+// next success. Topics are notified on both transitions.
+type Alarm struct {
+	Topics    []string `yaml:"topics"`
+	Threshold int      `yaml:"threshold"` // consecutive failed backups that raise the alarm (default 1)
+	StateDir  string   `yaml:"state_dir"` // default ~/.local/state/backstash/alarms
 }
 
 type S3 struct {
@@ -154,14 +174,15 @@ type SMTP struct {
 
 // App is one apps.d file: one application in one environment.
 type App struct {
-	Name          string `yaml:"app"`
-	Environment   string `yaml:"environment"`
-	Bucket        string `yaml:"bucket"`
-	RetentionDays *int   `yaml:"retention_days"`
-	SecretsPath   string `yaml:"secrets_path"`
-	SlackChannel  string `yaml:"slack_channel"`
-	HeartbeatURL  string `yaml:"heartbeat_url"` // overrides the host value
-	AgeRecipient  string `yaml:"age_recipient"` // overrides the host value
+	Name          string   `yaml:"app"`
+	Environment   string   `yaml:"environment"`
+	Bucket        string   `yaml:"bucket"`
+	RetentionDays *int     `yaml:"retention_days"`
+	SecretsPath   string   `yaml:"secrets_path"`
+	SlackChannel  string   `yaml:"slack_channel"`
+	HeartbeatURL  string   `yaml:"heartbeat_url"` // overrides the host value
+	AgeRecipient  string   `yaml:"age_recipient"` // overrides the host value
+	AlarmTopics   []string `yaml:"alarm_topics"`  // overrides alarm.topics; [] turns the alarm off for this app
 
 	Postgres *PostgresTarget `yaml:"postgres"`
 	Redis    *RedisTarget    `yaml:"redis"`
@@ -235,6 +256,29 @@ func (cfg *Config) Heartbeat(app *App) string { return cmp.Or(app.HeartbeatURL, 
 
 // Recipient is the effective age public key (app, then host); "" means backups are not encrypted.
 func (cfg *Config) Recipient(app *App) string { return cmp.Or(app.AgeRecipient, cfg.Host.AgeRecipient) }
+
+// AlarmTopics are the topics told about this app's alarm (app, then host). nil means no alarm.
+func (cfg *Config) AlarmTopics(app *App) []string {
+	if app.AlarmTopics != nil {
+		return app.AlarmTopics
+	}
+	return cfg.Host.Alarm.Topics
+}
+
+// AlarmThreshold is how many consecutive failed backups raise the alarm (default 1).
+func (host Host) AlarmThreshold() int { return max(host.Alarm.Threshold, 1) }
+
+// AlarmStateDir is the private folder alarm state is kept in.
+func (host Host) AlarmStateDir() string {
+	if host.Alarm.StateDir != "" {
+		return host.Alarm.StateDir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = os.TempDir()
+	}
+	return filepath.Join(home, ".local", "state", "backstash", "alarms")
+}
 
 // DefaultMaxPrune is how many backups one prune may delete before it refuses.
 const DefaultMaxPrune = 10
@@ -327,6 +371,9 @@ func Load(dir string) (*Config, error) {
 		}
 		app.applyDefaults()
 		errs = append(errs, app.validate()...)
+		topicProbs := problems{file: filePath}
+		cfg.Host.checkTopicRefs(&topicProbs, "alarm_topics", app.AlarmTopics)
+		errs = append(errs, topicProbs.errs...)
 		if prev, dup := cfg.Apps[app.Key()]; dup {
 			errs = append(errs, fmt.Errorf("%s: %s is already defined in %s", filePath, app.Key(), prev.File))
 			continue
@@ -385,9 +432,10 @@ func (host *Host) validate(path string) []error {
 	if host.RetentionDays != nil && *host.RetentionDays < 0 {
 		probs.addf("retention_days must be >= 0")
 	}
-	if host.SMTP.Host != "" && host.AlertEmailTo == "" {
+	if host.SMTP.Host != "" && host.AlertEmailTo == "" && !host.hasEmailSubscriber() {
 		probs.addf("smtp.host is set but alert_email_to is not")
 	}
+	host.validateTopics(&probs)
 	if host.SharedSecretsPath != "" && !strings.HasPrefix(host.SharedSecretsPath, "/") {
 		probs.addf("shared_secrets_path must start with '/' (got %q)", host.SharedSecretsPath)
 	}
@@ -404,9 +452,63 @@ func (host *Host) validate(path string) []error {
 	return probs.errs
 }
 
+func (host *Host) hasEmailSubscriber() bool {
+	for _, topic := range host.Topics {
+		if len(topic.Email) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isHTTPURL(raw string) bool {
+	return strings.HasPrefix(raw, "https://") || strings.HasPrefix(raw, "http://")
+}
+
+func (host *Host) validateTopics(probs *problems) {
+	for _, name := range slices.Sorted(maps.Keys(host.Topics)) {
+		topic := host.Topics[name]
+		if !slugRe.MatchString(name) {
+			probs.addf("topic %q must be lowercase letters, digits and dashes", name)
+		}
+		if len(topic.Email)+len(topic.Webhook) == 0 {
+			probs.addf("topics.%s has no subscribers (add email or webhook)", name)
+		}
+		if len(topic.Email) > 0 && host.SMTP.Host == "" {
+			probs.addf("topics.%s has email subscribers but smtp.host is not set", name)
+		}
+		for _, address := range topic.Email {
+			if !strings.Contains(address, "@") || strings.ContainsAny(address, " ,\r\n<>") {
+				probs.addf("topics.%s.email %q is not a single email address", name, address)
+			}
+		}
+		for _, hook := range topic.Webhook {
+			if !isHTTPURL(hook) {
+				probs.addf("topics.%s.webhook must start with http:// or https:// (got %q)", name, hook)
+			}
+		}
+		if topic.UnsubscribeURL != "" && !isHTTPURL(topic.UnsubscribeURL) {
+			probs.addf("topics.%s.unsubscribe_url must start with http:// or https:// (got %q)", name, topic.UnsubscribeURL)
+		}
+	}
+	if host.Alarm.Threshold < 0 {
+		probs.addf("alarm.threshold must be >= 1")
+	}
+	host.checkTopicRefs(probs, "alarm.topics", host.Alarm.Topics)
+}
+
+// checkTopicRefs reports topic names that are not defined under topics.
+func (host *Host) checkTopicRefs(probs *problems, key string, names []string) {
+	for _, name := range names {
+		if _, ok := host.Topics[name]; !ok {
+			probs.addf("%s: no topic %q under topics in config.yml", key, name)
+		}
+	}
+}
+
 // validateShared checks the keys that exist on both the host and the app.
 func validateShared(probs *problems, heartbeat, recipient string) {
-	if heartbeat != "" && !strings.HasPrefix(heartbeat, "https://") && !strings.HasPrefix(heartbeat, "http://") {
+	if heartbeat != "" && !isHTTPURL(heartbeat) {
 		probs.addf("heartbeat_url must start with http:// or https:// (got %q)", heartbeat)
 	}
 	if recipient != "" {

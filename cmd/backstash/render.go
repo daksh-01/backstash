@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
+	"text/tabwriter"
 	"time"
 
+	"backstash/internal/alarm"
 	"backstash/internal/config"
 	"backstash/internal/report"
 	"backstash/internal/run"
@@ -94,6 +97,42 @@ func (client *cli) validate(ctx context.Context, appName string) int {
 	}
 	if failed {
 		return 1
+	}
+	return 0
+}
+
+// alarms prints the backup-failure alarm of every configured app. It reads only local state.
+func (client *cli) alarms() int {
+	cfg, err := config.Load(client.dir)
+	if err != nil {
+		return client.fail(err)
+	}
+	store := alarm.Store{Dir: cfg.Host.AlarmStateDir()}
+	writer := tabwriter.NewWriter(client.out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "ALARM\tSTATE\tSINCE\tLAST RUN\tTOPICS")
+	for _, key := range slices.Sorted(maps.Keys(cfg.Apps)) {
+		app := cfg.Apps[key]
+		name := alarm.Name(app.Name, app.Environment)
+		topics := cfg.AlarmTopics(app)
+		if len(topics) == 0 {
+			fmt.Fprintf(writer, "%s\t-\t-\t-\t(no alarm_topics)\n", name)
+			continue
+		}
+		status, loadErr := store.Load(name)
+		if loadErr != nil {
+			fmt.Fprintln(client.errw, "warning:", loadErr)
+		}
+		since, last := "-", "-"
+		if !status.Since.IsZero() {
+			since = status.Since.UTC().Format(time.RFC3339)
+		}
+		if n := len(status.Datapoints); n > 0 {
+			last = status.Datapoints[n-1].String()
+		}
+		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\t%s\n", name, status.State, since, last, strings.Join(topics, ","))
+	}
+	if err := writer.Flush(); err != nil {
+		return client.fail(err)
 	}
 	return 0
 }

@@ -3,18 +3,23 @@ package run
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"backstash/internal/config"
 	"backstash/internal/execx"
+	"backstash/internal/notify"
 	"backstash/internal/report"
 	"backstash/internal/secrets"
 	"backstash/internal/storage"
@@ -450,5 +455,68 @@ func TestValidateChecksContainersAreRunning(testState *testing.T) {
 	}
 	if got["container web"] == nil || !strings.Contains(got["container web"].Error(), "No such object") {
 		testState.Errorf("missing container not flagged: %v", got["container web"])
+	}
+}
+
+func TestAlarmNotifiesOnlyOnStateChange(testState *testing.T) {
+	var (
+		mu     sync.Mutex
+		states []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(respWriter http.ResponseWriter, req *http.Request) {
+		var payload notify.Webhook
+		_ = json.NewDecoder(req.Body).Decode(&payload)
+		mu.Lock()
+		defer mu.Unlock()
+		states = append(states, payload.OldStateValue+">"+payload.NewStateValue)
+	}))
+	defer srv.Close()
+	stateDir := filepath.Join(testState.TempDir(), "alarms")
+	cfg := &config.Config{Host: config.Host{
+		Topics: map[string]config.Topic{"backup-alerts": {Webhook: []string{srv.URL}}},
+		Alarm:  config.Alarm{Topics: []string{"backup-alerts"}, Threshold: 2, StateDir: stateDir},
+	}}
+	var logs bytes.Buffer
+	notifier := NewNotifier(cfg, app(), secrets.Set{}, slog.New(slog.NewTextHandler(&logs, nil)))
+	if notifier.Alarm == nil || notifier.Alarm.Publisher.Mail != nil {
+		testState.Fatalf("alarm not wired: %+v", notifier.Alarm)
+	}
+	good := report.New(report.ActionBackup, "myapp", "prod")
+	bad := good
+	bad.Targets = []report.Target{{Kind: config.Redis, Err: errors.New("NOAUTH")}}
+	for _, rep := range []report.Report{good, bad, bad, bad, good, good} {
+		notifier.Send(context.Background(), rep, "")
+	}
+	// Restores and prunes are not backups: they never move the alarm.
+	notifier.Send(context.Background(), report.New(report.ActionRestore, "myapp", "prod"), "")
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"OK>ALARM", "ALARM>OK"}; !slices.Equal(states, want) {
+		testState.Errorf("notified %v, want %v", states, want)
+	}
+	if logs.Len() != 0 {
+		testState.Errorf("unexpected log output: %s", logs.String())
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "myapp-prod-backup.json")); err != nil {
+		testState.Error(err)
+	}
+}
+
+func TestAlarmIsOffWithoutTopicsAndPublishFailuresAreLogged(testState *testing.T) {
+	if NewNotifier(&config.Config{}, app(), secrets.Set{}, slog.New(slog.NewTextHandler(io.Discard, nil))).Alarm != nil {
+		testState.Fatal("alarm wired with no topics")
+	}
+	cfg := &config.Config{Host: config.Host{
+		SMTP:   config.SMTP{Host: "127.0.0.1", Port: 1},
+		Topics: map[string]config.Topic{"t": {Email: []string{"ops@example.com"}}},
+		Alarm:  config.Alarm{Topics: []string{"t"}, StateDir: testState.TempDir()},
+	}}
+	var logs bytes.Buffer
+	notifier := NewNotifier(cfg, app(), secrets.Set{SecretSMTPUser: "u"}, slog.New(slog.NewTextHandler(&logs, nil)))
+	bad := report.New(report.ActionBackup, "myapp", "prod")
+	bad.Err = errors.New("startup failed")
+	notifier.Send(context.Background(), bad, "")
+	if !strings.Contains(logs.String(), "alarm notification failed") || !strings.Contains(logs.String(), "ops@example.com") {
+		testState.Errorf("logs: %s", logs.String())
 	}
 }

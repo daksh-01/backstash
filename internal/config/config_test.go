@@ -182,3 +182,66 @@ postgres: {mode: docker, container: pg, user: u, database: d}
 		testState.Fatalf("expected secrets_path leading slash error, got %v", err)
 	}
 }
+
+func TestAlarmTopicsAndDefaults(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", `
+smtp: {host: smtp.example.com}
+topics:
+  backup-alerts:
+    email: [ops@example.com]
+    webhook: ["https://hooks.example.com/x"]
+    unsubscribe_url: https://example.com/unsub
+  quiet: {webhook: ["https://hooks.example.com/y"]}
+alarm: {topics: [backup-alerts], threshold: 2, state_dir: /tmp/alarms}
+`)
+	write(testState, dir, "apps.d/myapp-prod.yml", myappYAML)
+	write(testState, dir, "apps.d/other-prod.yml", strings.Replace(myappYAML, "app: myapp", "app: other", 1)+"alarm_topics: [quiet]\n")
+	write(testState, dir, "apps.d/off-prod.yml", strings.Replace(myappYAML, "app: myapp", "app: off", 1)+"alarm_topics: []\n")
+	cfg, err := Load(dir) // smtp without alert_email_to is fine when a topic has email subscribers
+	if err != nil {
+		testState.Fatal(err)
+	}
+	if got := cfg.AlarmTopics(cfg.Apps["myapp/prod"]); len(got) != 1 || got[0] != "backup-alerts" {
+		testState.Errorf("host topics = %v", got)
+	}
+	if got := cfg.AlarmTopics(cfg.Apps["other/prod"]); len(got) != 1 || got[0] != "quiet" {
+		testState.Errorf("app override = %v", got)
+	}
+	if got := cfg.AlarmTopics(cfg.Apps["off/prod"]); len(got) != 0 {
+		testState.Errorf("empty list should turn the alarm off, got %v", got)
+	}
+	if cfg.Host.AlarmThreshold() != 2 || cfg.Host.AlarmStateDir() != "/tmp/alarms" {
+		testState.Errorf("threshold %d dir %s", cfg.Host.AlarmThreshold(), cfg.Host.AlarmStateDir())
+	}
+	if (Host{}).AlarmThreshold() != 1 || !strings.HasSuffix((Host{}).AlarmStateDir(), filepath.Join("backstash", "alarms")) {
+		testState.Errorf("defaults wrong")
+	}
+}
+
+func TestTopicProblemsAreReported(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", `
+topics:
+  Bad_Name: {webhook: ["https://x"]}
+  empty: {}
+  mail: {email: ["not-an-address", "a@b.com, c@d.com"], unsubscribe_url: "ftp://x"}
+  hooks: {webhook: ["ftp://x"]}
+alarm: {topics: [missing], threshold: -1}
+`)
+	write(testState, dir, "apps.d/a.yml", myappYAML+"alarm_topics: [nope]\n")
+	_, err := Load(dir)
+	if err == nil {
+		testState.Fatal("expected errors")
+	}
+	for _, want := range []string{
+		`topic "Bad_Name"`, "topics.empty has no subscribers", "topics.mail has email subscribers but smtp.host is not set",
+		`topics.mail.email "not-an-address"`, `topics.mail.email "a@b.com, c@d.com"`, "topics.mail.unsubscribe_url",
+		"topics.hooks.webhook must start with", "alarm.threshold must be >= 1", `alarm.topics: no topic "missing"`,
+		`alarm_topics: no topic "nope"`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			testState.Errorf("error missing %q:\n%v", want, err)
+		}
+	}
+}
