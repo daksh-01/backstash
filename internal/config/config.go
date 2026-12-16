@@ -342,15 +342,29 @@ func (cfg *Config) Lookup(appName, env string) (*App, error) {
 	return nil, fmt.Errorf("no app %q in environment %q (configured: %s)", appName, env, strings.Join(known, ", "))
 }
 
-// Load reads dir/config.yml and dir/apps.d/*.yml. Unknown keys are errors, and every
-// problem found is reported at once rather than one per run.
+// Environment variables that carry config inline, for pods where writing files is awkward
+// (set them from a ConfigMap with env/valueFrom).
+const (
+	EnvHostConfig = "BACKSTASH_HOST_CONFIG" // the config.yml document; when set, config.yml is not read
+	EnvAppConfig  = "BACKSTASH_APP_CONFIG"  // one apps.d document, added to the files in apps.d
+)
+
+// Load reads dir/config.yml and dir/apps.d/*.yml, plus the documents in BACKSTASH_HOST_CONFIG and
+// BACKSTASH_APP_CONFIG. Unknown keys are errors, and every problem found is reported at once
+// rather than one per run.
 func Load(dir string) (*Config, error) {
 	cfg := &Config{Apps: map[string]*App{}}
 	var errs []error
 
 	hostPath := filepath.Join(dir, "config.yml")
-	if err := decodeFile(hostPath, &cfg.Host); err != nil {
-		return nil, err // nothing else makes sense without the host file
+	var hostErr error
+	if inline := os.Getenv(EnvHostConfig); inline != "" {
+		hostPath, hostErr = "$"+EnvHostConfig, decodeBytes("$"+EnvHostConfig, []byte(inline), &cfg.Host)
+	} else {
+		hostErr = decodeFile(hostPath, &cfg.Host)
+	}
+	if hostErr != nil {
+		return nil, hostErr // nothing else makes sense without the host file
 	}
 	errs = append(errs, cfg.Host.validate(hostPath)...)
 
@@ -365,9 +379,18 @@ func Load(dir string) (*Config, error) {
 	}
 	files := append(ymlFiles, yamlFiles...)
 	slices.Sort(files)
+	if os.Getenv(EnvAppConfig) != "" {
+		files = append(files, "$"+EnvAppConfig) // loaded below from the environment, not from disk
+	}
 	for _, filePath := range files {
 		app := &App{File: filePath}
-		if err := decodeFile(filePath, app); err != nil {
+		var err error
+		if filePath == "$"+EnvAppConfig {
+			err = decodeBytes(filePath, []byte(os.Getenv(EnvAppConfig)), app)
+		} else {
+			err = decodeFile(filePath, app)
+		}
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -383,7 +406,7 @@ func Load(dir string) (*Config, error) {
 		cfg.Apps[app.Key()] = app
 	}
 	if len(files) == 0 {
-		errs = append(errs, fmt.Errorf("%s: no app files found", filepath.Join(dir, "apps.d")))
+		errs = append(errs, fmt.Errorf("%s: no app files found (or set %s)", filepath.Join(dir, "apps.d"), EnvAppConfig))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -396,10 +419,15 @@ func decodeFile(path string, into any) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
+	return decodeBytes(path, raw, into)
+}
+
+// decodeBytes strictly decodes one YAML document; name is only for error messages.
+func decodeBytes(name string, raw []byte, into any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(into); err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }

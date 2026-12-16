@@ -281,3 +281,42 @@ redis: {mode: kubernetes, container: r}
 		testState.Fatalf("expected redis mode error, got %v", err)
 	}
 }
+
+func TestLoadFromEnvOnly(testState *testing.T) {
+	testState.Setenv(EnvHostConfig, hostYAML)
+	testState.Setenv(EnvAppConfig, myappYAML)
+	cfg, err := Load(testState.TempDir()) // no files at all
+	if err != nil {
+		testState.Fatal(err)
+	}
+	app, err := cfg.Lookup("myapp", "")
+	if err != nil || app.File != "$"+EnvAppConfig || app.Postgres.Port != 5432 {
+		testState.Fatalf("app=%+v err=%v", app, err)
+	}
+	if cfg.Host.S3.Region != "auto" {
+		testState.Errorf("host config not read from the environment: %+v", cfg.Host)
+	}
+}
+
+func TestEnvAppAddsToFilesAndRejectsDuplicates(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", hostYAML)
+	write(testState, dir, "apps.d/myapp-prod.yml", myappYAML)
+	testState.Setenv(EnvAppConfig, strings.Replace(myappYAML, "app: myapp", "app: other", 1))
+	cfg, err := Load(dir)
+	if err != nil || len(cfg.Apps) != 2 {
+		testState.Fatalf("apps=%d err=%v", len(cfg.Apps), err)
+	}
+	testState.Setenv(EnvAppConfig, myappYAML)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "already defined") {
+		testState.Errorf("want duplicate error, got %v", err)
+	}
+}
+
+func TestEnvConfigIsStrict(testState *testing.T) {
+	testState.Setenv(EnvHostConfig, hostYAML)
+	testState.Setenv(EnvAppConfig, myappYAML+"typo_key: 1\n")
+	if _, err := Load(testState.TempDir()); err == nil || !strings.Contains(err.Error(), "typo_key") || !strings.Contains(err.Error(), EnvAppConfig) {
+		testState.Errorf("got %v", err)
+	}
+}
