@@ -32,7 +32,8 @@ then `less install.sh && sh install.sh`. To install by hand, download `backstash
 `checksums.txt` from the release page, run `sha256sum -c --ignore-missing checksums.txt`, then
 `install -m 0755 backstash_linux_<arch> /usr/local/bin/backstash`.
 
-If `gh` is installed and logged in, the script also verifies the build provenance. You can do it yourself:
+The script always prints which checks ran. The checksum is always verified; build provenance is verified only when
+`gh` is installed and logged in, otherwise it says `Build provenance NOT checked` and why. You can do it yourself:
 `gh attestation verify backstash_linux_amd64 --repo daksh-01/backstash`.
 
 ## 2. Tools the host needs

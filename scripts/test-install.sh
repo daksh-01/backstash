@@ -25,6 +25,7 @@ run() { # run <install dir> [VAR=value ...]; prints combined output, returns ins
 out=$(run "$work/bin1") || fail "happy path exited non-zero: $out"
 [ "$("$work/bin1/backstash" version 2>&1)" = "backstash vtest" ] || fail "installed binary does not run"
 [ -x "$work/bin1/backstash" ] || fail "binary is not executable"
+case $out in *"Checked: sha256 checksum. Build provenance NOT checked"*) ;; *) fail "no provenance line: $out" ;; esac
 
 # 2. arm64 name is mapped (asset missing from the fake release, so it must say so, not crash)
 out=$(run "$work/bin2" BACKSTASH_ARCH=aarch64) && fail "arm64 should fail: asset absent" || true
