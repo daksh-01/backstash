@@ -56,3 +56,24 @@ func TestInContainerAddsInteractiveOnlyWithStdin(testState *testing.T) {
 		testState.Errorf("-i missing with stdin: %v", containerArgs)
 	}
 }
+
+func TestInPodBuildsKubectlExec(testState *testing.T) {
+	in := Cmd{Name: "pg_restore", Args: []string{"-d", "db"}, Env: []string{"PGOPTIONS=-c lock_timeout=30s"}, Stdin: strings.NewReader("x")}
+	got := InPod("first-app", "postgres-0", "postgres", "/etc/kube.yaml", in)
+	want := []string{"--kubeconfig", "/etc/kube.yaml", "exec", "-i", "-n", "first-app", "-c", "postgres", "postgres-0", "--",
+		"env", "PGOPTIONS=-c lock_timeout=30s", "pg_restore", "-d", "db"}
+	if got.Name != "kubectl" || !slices.Equal(got.Args, want) {
+		testState.Errorf("got %s %v", got.Name, got.Args)
+	}
+	if len(got.Env) != 0 {
+		testState.Errorf("env must travel in argv, not the process env: %v", got.Env)
+	}
+}
+
+func TestInPodMinimal(testState *testing.T) {
+	got := InPod("ns", "pod", "", "", Cmd{Name: "pg_dump", Args: []string{"-Fc"}})
+	want := []string{"exec", "-n", "ns", "pod", "--", "pg_dump", "-Fc"}
+	if !slices.Equal(got.Args, want) {
+		testState.Errorf("got %v", got.Args)
+	}
+}

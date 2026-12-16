@@ -39,6 +39,32 @@ func InContainer(container string, cmd Cmd) Cmd {
 	return Cmd{Name: "docker", Args: append(args, cmd.Args...), Env: cmd.Env, Stdin: cmd.Stdin, Stdout: cmd.Stdout}
 }
 
+// InPod rewrites c to run inside a Kubernetes pod through `kubectl exec`. kubectl cannot forward
+// the caller's environment, so c.Env is passed through `env NAME=VALUE` in argv, where it is visible
+// to `ps` on this host: callers must not put secrets in c.Env. `-i` is added only when c has stdin.
+// container and kubeconfig may be empty.
+func InPod(namespace, pod, container, kubeconfig string, cmd Cmd) Cmd {
+	var args []string
+	if kubeconfig != "" {
+		args = append(args, "--kubeconfig", kubeconfig)
+	}
+	args = append(args, "exec")
+	if cmd.Stdin != nil {
+		args = append(args, "-i")
+	}
+	args = append(args, "-n", namespace)
+	if container != "" {
+		args = append(args, "-c", container)
+	}
+	args = append(args, pod, "--")
+	if len(cmd.Env) > 0 {
+		args = append(args, "env")
+		args = append(args, cmd.Env...)
+	}
+	args = append(args, cmd.Name)
+	return Cmd{Name: "kubectl", Args: append(args, cmd.Args...), Stdin: cmd.Stdin, Stdout: cmd.Stdout}
+}
+
 // Runner runs a Cmd. A non-nil error already carries the tool's stderr.
 type Runner interface {
 	Run(ctx context.Context, cmd Cmd) error

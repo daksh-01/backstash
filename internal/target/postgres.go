@@ -20,11 +20,12 @@ const restoreLockTimeout = "-c lock_timeout=30s"
 // by an empty PGPASSWORD.
 func pgCmd(target *config.PostgresTarget, password, tool string, args ...string) execx.Cmd {
 	conn := []string{"-h", target.Host, "-p", strconv.Itoa(target.Port), "-U", target.User}
-	if target.Mode == config.ModeDocker { // inside the container: local socket, no host/port
+	if target.Mode != config.ModeTCP { // inside the container or pod: local socket, no host/port
 		conn = []string{"-U", target.User}
 	}
 	cmd := execx.Cmd{Name: tool, Args: append(conn, args...)}
-	if password != "" {
+	// kubectl exec has no way to hide env values, so a kubernetes target relies on the socket trust.
+	if password != "" && target.Mode != config.ModeKubernetes {
 		cmd.Env = []string{"PGPASSWORD=" + password}
 	}
 	return cmd
@@ -40,6 +41,14 @@ func (deps Deps) pgPassword(target *config.PostgresTarget) (string, error) {
 	return password, nil
 }
 
+// placePostgres runs cmd where the target lives: in a pod, in a container, or on this host.
+func placePostgres(target *config.PostgresTarget, cmd execx.Cmd) execx.Cmd {
+	if target.Mode == config.ModeKubernetes {
+		return execx.InPod(target.Namespace, target.Pod, target.Container, target.Kubeconfig, cmd)
+	}
+	return place(target.Mode, target.Container, cmd)
+}
+
 // DumpPostgres writes a pg_dump custom-format (compressed) backup to the staging dir.
 func (deps Deps) DumpPostgres(ctx context.Context, target *config.PostgresTarget) (Artifact, error) {
 	password, err := deps.pgPassword(target)
@@ -50,7 +59,7 @@ func (deps Deps) DumpPostgres(ctx context.Context, target *config.PostgresTarget
 	return deps.capture(name, func(out io.Writer) error {
 		cmd := pgCmd(target, password, "pg_dump", "-Fc", target.Database)
 		cmd.Stdout = out
-		return deps.Run.Run(ctx, place(target.Mode, target.Container, cmd))
+		return deps.Run.Run(ctx, placePostgres(target, cmd))
 	})
 }
 
@@ -70,7 +79,7 @@ func (deps Deps) RestorePostgres(ctx context.Context, target *config.PostgresTar
 	cmd := pgCmd(target, password, "pg_restore", "-d", target.Database, "--clean", "--if-exists", "--no-owner", "--single-transaction")
 	cmd.Env = append(cmd.Env, "PGOPTIONS="+restoreLockTimeout)
 	cmd.Stdin = file
-	if err := deps.Run.Run(ctx, place(target.Mode, target.Container, cmd)); err != nil {
+	if err := deps.Run.Run(ctx, placePostgres(target, cmd)); err != nil {
 		return &RestoreError{Err: err, Note: "The restore runs in one transaction, so the database should be unchanged."}
 	}
 	return nil
@@ -93,6 +102,6 @@ func (deps Deps) ListPostgres(ctx context.Context, target *config.PostgresTarget
 		return err
 	}
 	defer func() { _ = file.Close() }()
-	return deps.Run.Run(ctx, place(target.Mode, target.Container,
+	return deps.Run.Run(ctx, placePostgres(target,
 		execx.Cmd{Name: "pg_restore", Args: []string{"--list"}, Stdin: file, Stdout: io.Discard}))
 }

@@ -244,3 +244,40 @@ alarm: {topics: [missing], threshold: -1}
 		}
 	}
 }
+
+func TestPostgresKubernetesModeNeedsNamespaceAndPod(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", hostYAML)
+	write(testState, dir, "apps.d/k8s-prod.yml", `
+app: k8s
+bucket: bkt
+secrets_path: /backstash/k8s
+postgres: {mode: kubernetes, namespace: first-app, user: u, database: d}
+`)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "postgres.namespace and postgres.pod are required") {
+		testState.Fatalf("expected namespace/pod error, got %v", err)
+	}
+	write(testState, dir, "apps.d/k8s-prod.yml", `
+app: k8s
+bucket: bkt
+secrets_path: /backstash/k8s
+postgres: {mode: kubernetes, namespace: first-app, pod: postgres-0, user: u, database: d}
+`)
+	if _, err := Load(dir); err != nil {
+		testState.Fatal(err)
+	}
+}
+
+func TestKubernetesModeIsPostgresOnly(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", hostYAML)
+	write(testState, dir, "apps.d/k8s-prod.yml", `
+app: k8s
+bucket: bkt
+secrets_path: /backstash/k8s
+redis: {mode: kubernetes, container: r}
+`)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "redis.mode must be docker or tcp") {
+		testState.Fatalf("expected redis mode error, got %v", err)
+	}
+}

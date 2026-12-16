@@ -109,9 +109,10 @@ func ParseKinds(rawKinds string) ([]Kind, error) {
 type Mode string
 
 const (
-	ModeDocker Mode = "docker" // exec inside a running container
-	ModeTCP    Mode = "tcp"    // host or remote server over the network
-	ModePath   Mode = "path"   // a directory on this host (files only)
+	ModeDocker     Mode = "docker"     // exec inside a running container
+	ModeTCP        Mode = "tcp"        // host or remote server over the network
+	ModeKubernetes Mode = "kubernetes" // exec inside a Kubernetes pod (postgres only)
+	ModePath       Mode = "path"       // a directory on this host (files only)
 )
 
 var (
@@ -191,11 +192,15 @@ type App struct {
 
 type PostgresTarget struct {
 	Mode      Mode   `yaml:"mode"`
-	Container string `yaml:"container"`
+	Container string `yaml:"container"` // docker: container name; kubernetes: optional container inside the pod
 	Host      string `yaml:"host"`
 	Port      int    `yaml:"port"`
-	User      string `yaml:"user"`
-	Database  string `yaml:"database"`
+	// Namespace, Pod and Kubeconfig are kubernetes mode only. Kubeconfig is optional (kubectl's default otherwise).
+	Namespace  string `yaml:"namespace"`
+	Pod        string `yaml:"pod"`
+	Kubeconfig string `yaml:"kubeconfig"`
+	User       string `yaml:"user"`
+	Database   string `yaml:"database"`
 	// PasswordSecret names the secret holding the password (default POSTGRES_PASSWORD).
 	PasswordSecret string `yaml:"password_secret"`
 }
@@ -540,7 +545,13 @@ func (app *App) validate() []error {
 		if postgresTarget.User == "" || postgresTarget.Database == "" {
 			probs.addf("postgres.user and postgres.database are required")
 		}
-		validateConn(&probs, "postgres", postgresTarget.Mode, postgresTarget.Container, postgresTarget.Host, postgresTarget.Port)
+		if postgresTarget.Mode == ModeKubernetes {
+			if postgresTarget.Namespace == "" || postgresTarget.Pod == "" {
+				probs.addf("postgres.namespace and postgres.pod are required when mode is kubernetes")
+			}
+		} else {
+			validateConn(&probs, "postgres", postgresTarget.Mode, postgresTarget.Container, postgresTarget.Host, postgresTarget.Port)
+		}
 	}
 	if redisTarget := app.Redis; redisTarget != nil {
 		validateConn(&probs, "redis", redisTarget.Mode, redisTarget.Container, redisTarget.Host, redisTarget.Port)

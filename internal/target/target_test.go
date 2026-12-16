@@ -344,3 +344,26 @@ func TestValidateRDB(testState *testing.T) {
 		testState.Fatal("expected error for missing file")
 	}
 }
+
+func TestPostgresDumpKubernetesSendsNoPassword(testState *testing.T) {
+	fakeExec := &execx.Fake{Handler: writes("PGDMP")}
+	pg := &config.PostgresTarget{Mode: config.ModeKubernetes, Namespace: "first-app", Pod: "postgres-0", User: "app", Database: "appdb"}
+	if _, err := deps(testState, fakeExec).DumpPostgres(context.Background(), pg); err != nil {
+		testState.Fatal(err)
+	}
+	callCmd := fakeExec.Calls[0]
+	want := []string{"exec", "-n", "first-app", "postgres-0", "--", "pg_dump", "-U", "app", "-Fc", "appdb"}
+	if callCmd.Name != "kubectl" || !slices.Equal(callCmd.Args, want) {
+		testState.Errorf("cmd = %s %v", callCmd.Name, callCmd.Args)
+	}
+	noSecretInArgv(testState, callCmd, "pgpass")
+}
+
+func TestPostgresKubernetesDoesNotNeedPassword(testState *testing.T) {
+	targetDeps := deps(testState, &execx.Fake{Handler: writes("PGDMP")})
+	targetDeps.Secrets = secrets.Set{}
+	pg := &config.PostgresTarget{Mode: config.ModeKubernetes, Namespace: "n", Pod: "p", User: "u", Database: "d"}
+	if _, err := targetDeps.DumpPostgres(context.Background(), pg); err != nil {
+		testState.Fatal(err)
+	}
+}
