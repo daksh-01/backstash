@@ -24,11 +24,11 @@ Usage:
   backstash [--config-dir DIR] <command> [args]
 
 Commands:
-  backup   <app> [--env prod] [--only postgres,redis,files] [--keep]
-  restore  <app> <postgres|redis|files> [NAME] [--env prod] [--yes]
-  list     <app> [--env prod] [--only ...]
-  prune    <app> [--env prod] [--dry-run] [--force]
-  verify   <app> [--env prod]     download the newest backups and prove they are readable
+  backup   <app> [--env prod] [--only postgres,redis,files] [--keep] [--label NAME]
+  restore  <app> <postgres|redis|files> [NAME] [--env prod] [--yes] [--label NAME]
+  list     <app> [--env prod] [--only ...] [--label NAME]
+  prune    <app> [--env prod] [--dry-run] [--force] [--label NAME]
+  verify   <app> [--env prod] [--label NAME]  download the newest backups and prove they are readable
   validate [app] [--env prod]     check config, secrets, tools and the bucket; writes nothing
   alarms                          backup-failure alarm state (OK / ALARM) of every app
   version
@@ -65,6 +65,7 @@ type options struct {
 	keep, yes bool
 	dryRun    bool
 	force     bool
+	label     string
 	pos       []string
 }
 
@@ -117,6 +118,7 @@ func realMain(args []string, in io.Reader, out, errw io.Writer) (code int) {
 	fs.BoolVar(&opts.yes, "yes", false, "restore: skip the confirmation prompt")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "prune: show what would be deleted, delete nothing")
 	fs.BoolVar(&opts.force, "force", false, "prune: lift the max_prune safety limit")
+	fs.StringVar(&opts.label, "label", "", "keep a separate set of backups (own folder and retention), e.g. predeploy")
 	var err error
 	if opts.pos, err = parseInterleaved(fs, rest); err != nil {
 		return 2
@@ -126,8 +128,13 @@ func realMain(args []string, in io.Reader, out, errw io.Writer) (code int) {
 		return 2
 	}
 
+	if err := config.ValidateLabel(opts.label); err != nil {
+		fmt.Fprintln(errw, "error:", err)
+		return 2
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	client := &cli{dir: *dir, env: opts.env, in: in, out: out, errw: errw, capture: runlog.New(errw)}
+	client := &cli{dir: *dir, env: opts.env, label: opts.label, in: in, out: out, errw: errw, capture: runlog.New(errw)}
 	return client.dispatch(ctx, cmd, opts)
 }

@@ -540,3 +540,22 @@ func TestValidateChecksKubernetesPod(testState *testing.T) {
 		testState.Error("kubectl not required")
 	}
 }
+
+func TestLabelKeepsItsOwnFolderAndRetention(testState *testing.T) {
+	depsInstance, memoryStore, _ := setup(testState, happy(), "")
+	depsInstance.Label = "predeploy"
+	week := 7
+	depsInstance.App.Labels = map[string]config.Label{"predeploy": {RetentionDays: &week}}
+	memoryStore.put("myapp/prod/postgres-predeploy/myapp-20261101-020000.dump", "old", 20*24*time.Hour) // past 7 days
+	memoryStore.put("myapp/prod/postgres/myapp-20261101-020000.dump", "cron", 20*24*time.Hour)          // inside the app's 30 days
+	rep := depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}})
+	if rep.Failed() {
+		testState.Fatalf("report: %+v", rep)
+	}
+	if _, ok := memoryStore.data["myapp/prod/postgres-predeploy/myapp-20261123-020005.dump"]; !ok {
+		testState.Errorf("labeled backup not stored under its own folder: %v", keysOf(memoryStore.data))
+	}
+	if want := []string{"myapp/prod/postgres-predeploy/myapp-20261101-020000.dump"}; !slices.Equal(memoryStore.deleted, want) {
+		testState.Errorf("deleted %v, want only the labeled backup past its own retention", memoryStore.deleted)
+	}
+}

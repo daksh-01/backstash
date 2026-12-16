@@ -346,3 +346,24 @@ postgres: {mode: docker, container: pg, user: u, database: d}
 		}
 	}
 }
+
+func TestLabelPrefixRetentionAndValidation(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", hostYAML)
+	write(testState, dir, "apps.d/a.yml", myappYAML+"labels:\n  predeploy: {retention_days: 7}\n  Bad_Name: {}\n")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), `label "Bad_Name"`) {
+		testState.Fatalf("got %v", err)
+	}
+	write(testState, dir, "apps.d/a.yml", myappYAML+"labels:\n  predeploy: {retention_days: 7}\n")
+	cfg, err := Load(dir)
+	if err != nil {
+		testState.Fatal(err)
+	}
+	app, _ := cfg.Lookup("myapp", "")
+	if got := app.PrefixLabel(Postgres, "predeploy"); got != "myapp/prod/postgres-predeploy/" {
+		testState.Errorf("prefix %q", got)
+	}
+	if app.Prefix(Postgres) != "myapp/prod/postgres/" || cfg.RetentionFor(app, "predeploy") != 7 || cfg.RetentionFor(app, "") != DefaultRetentionDays || cfg.RetentionFor(app, "other") != DefaultRetentionDays {
+		testState.Error("default folder and retention must not change")
+	}
+}

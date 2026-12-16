@@ -210,12 +210,20 @@ type App struct {
 	AgeRecipient  string   `yaml:"age_recipient"` // overrides the host value
 	AlarmTopics   []string `yaml:"alarm_topics"`  // overrides alarm.topics; [] turns the alarm off for this app
 
+	// Labels tell backups apart (backup --label predeploy) and may carry their own retention.
+	Labels map[string]Label `yaml:"labels"`
+
 	Postgres *PostgresTarget `yaml:"postgres"`
 	Redis    *RedisTarget    `yaml:"redis"`
 	Files    *FilesTarget    `yaml:"files"`
 
 	// File is where this app was loaded from, for error messages.
 	File string `yaml:"-"`
+}
+
+// Label is the per-label settings of an app. Unset values fall back to the app's.
+type Label struct {
+	RetentionDays *int `yaml:"retention_days"`
 }
 
 type PostgresTarget struct {
@@ -281,6 +289,14 @@ func (cfg *Config) Retention(app *App) int {
 	return DefaultRetentionDays
 }
 
+// RetentionFor is the retention in days for backups taken with label: the label's own, else Retention.
+func (cfg *Config) RetentionFor(app *App, label string) int {
+	if lab, ok := app.Labels[label]; ok && lab.RetentionDays != nil {
+		return *lab.RetentionDays
+	}
+	return cfg.Retention(app)
+}
+
 // Heartbeat is the effective heartbeat URL (app, then host); "" means none.
 func (cfg *Config) Heartbeat(app *App) string { return cmp.Or(app.HeartbeatURL, cfg.Host.HeartbeatURL) }
 
@@ -322,8 +338,23 @@ func (cfg *Config) MaxPrune() int {
 }
 
 // Prefix is the folder inside the app's bucket holding backups of kind k, ending in "/".
-func (app *App) Prefix(kind Kind) string {
+func (app *App) Prefix(kind Kind) string { return app.PrefixLabel(kind, "") }
+
+// PrefixLabel is Prefix for backups taken with label. A label gets a sibling folder
+// (<app>/<env>/<kind>-<label>/), so pruning one never sees the other's backups. "" is the default folder.
+func (app *App) PrefixLabel(kind Kind, label string) string {
+	if label != "" {
+		return fmt.Sprintf("%s/%s/%s-%s/", app.Name, app.Environment, kind, label)
+	}
 	return fmt.Sprintf("%s/%s/%s/", app.Name, app.Environment, kind)
+}
+
+// ValidateLabel checks a label given on the command line or in the app file.
+func ValidateLabel(label string) error {
+	if label != "" && !slugRe.MatchString(label) {
+		return fmt.Errorf("label %q must be lowercase letters, digits and dashes", label)
+	}
+	return nil
 }
 
 // Kinds lists the targets this app configures, in run order.
@@ -594,6 +625,14 @@ func (app *App) validate(provider string) []error {
 		probs.addf("retention_days must be >= 0")
 	}
 	validateShared(&probs, app.HeartbeatURL, app.AgeRecipient)
+	for _, name := range slices.Sorted(maps.Keys(app.Labels)) {
+		if err := ValidateLabel(name); err != nil {
+			probs.addf("labels: %v", err)
+		}
+		if days := app.Labels[name].RetentionDays; days != nil && *days < 0 {
+			probs.addf("labels.%s.retention_days must be >= 0", name)
+		}
+	}
 	if len(app.Kinds()) == 0 {
 		probs.addf("configure at least one of postgres, redis, files")
 	}

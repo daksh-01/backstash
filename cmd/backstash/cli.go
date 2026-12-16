@@ -17,6 +17,7 @@ import (
 
 type cli struct {
 	dir, env string
+	label    string // --label: which set of backups to act on
 	in       io.Reader
 	out      io.Writer
 	errw     io.Writer
@@ -118,6 +119,7 @@ func (client *cli) withApp(ctx context.Context, appName string, action report.Ac
 		client.notifyStartupFailure(ctx, cfg, app, action, err)
 		return client.fail(err)
 	}
+	deps.Label = client.label
 	deps.Store, err = run.NewStore(cfg, app, sec)
 	if err != nil {
 		client.notifyStartupFailure(ctx, cfg, app, action, err)

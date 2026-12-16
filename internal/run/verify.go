@@ -37,7 +37,7 @@ func (deps *Deps) verifyOne(ctx context.Context, kind config.Kind) (res report.T
 			res.Err = fmt.Errorf("unexpected error: %v", panicVal)
 		}
 	}()
-	objs, err := deps.Store.List(ctx, deps.App.Prefix(kind))
+	objs, err := deps.Store.List(ctx, deps.prefix(kind))
 	if err != nil {
 		res.Err = err
 		return res
