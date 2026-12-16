@@ -6,7 +6,7 @@ Takes about ten minutes. For macOS or Windows, build from source (`make build`);
 ## What you need first
 
 - A published release (a `v*` tag), because the installer downloads from it.
-- An [Infisical](https://infisical.com) project with a machine identity that can read your backup secrets.
+- A secrets store the host can read: [AWS Secrets Manager](https://aws.amazon.com/secrets-manager/) (recommended, see [Secrets](secrets.md)) or [Infisical](https://infisical.com).
 - An S3-compatible bucket (Cloudflare R2, AWS S3, MinIO) and its access keys.
 - Docker access for the user running backups, if your databases or files live in containers.
 - Optional: a Slack bot token and SMTP login for alerts (see [Alerts](alerts.md)).
@@ -23,7 +23,7 @@ does not match, and installs to `/usr/local/bin` if writable, otherwise `~/.loca
 
 | Variable                | Meaning                                                         |
 | ----------------------- | --------------------------------------------------------------- |
-| `BACKSTASH_VERSION`     | Release tag to install (default: latest). Pin it /clon servers. |
+| `BACKSTASH_VERSION`     | Release tag to install (default: latest). Pin it on servers.    |
 | `BACKSTASH_INSTALL_DIR` | Install somewhere else                                          |
 | `BACKSTASH_REPO`        | `owner/name` to download from, for a fork                       |
 
@@ -49,13 +49,15 @@ Docker mode uses the container's own tools, so there is no version to match.
 ## 3. Create the config
 
 ```sh
-
-
+mkdir -p ~/.config/backstash/apps.d
+chmod 700 ~/.config/backstash
 ```
 
 `~/.config/backstash/config.yml` holds settings shared by every app on the host:
 
 ```yaml
+secrets_provider: aws
+shared_secrets_path: /backstash/shared
 s3: { endpoint: "https://<account-id>.r2.cloudflarestorage.com", region: auto }
 slack: { channel: C0123456789 }
 smtp: { host: smtp.example.com, port: 587 }
@@ -88,22 +90,27 @@ To keep the config somewhere else, pass `--config-dir DIR` or set `BACKSTASH_CON
 
 ## 4. Secrets
 
-Secrets are never in these files. They live in Infisical and are fetched on every run.
+Secrets are never in these files. They live in AWS Secrets Manager and are fetched on every run. The full
+setup (creating the secrets, the least-privilege IAM policy, credentials) is in [Secrets](secrets.md).
 
-Create `~/.config/backstash/identity.env` and lock it down, since it is the only secret on the disk:
+On EC2, ECS or EKS attach a role and set only `AWS_REGION`: no credential is stored on the host. Otherwise
+put static keys in `~/.config/backstash/identity.env`, the only secret on the disk, and lock it down:
 
 ```sh
 cat > ~/.config/backstash/identity.env <<'ENV'
-INFISICAL_UNIVERSAL_AUTH_CLIENT_ID=...
-INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET=...
-INFISICAL_PROJECT_ID=...
+AWS_REGION=eu-west-1
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
 ENV
 chmod 600 ~/.config/backstash/identity.env
 ```
 
-Give that identity **read-only** access to the folders below and nothing else. Then add these secrets:
+Give that identity **read-only** access to the secrets below and nothing else. Using Infisical instead? Leave out
+`secrets_provider` and see [Configuration](configuration.md#secrets) for its `identity.env`.
 
-| Folder                  | Secret                                     | Needed for                                       |
+Create these secrets (paths are Secrets Manager secret names; for Infisical they are folders):
+
+| Secret name             | Key                                     | Needed for                                       |
 | ----------------------- | ------------------------------------------ | ------------------------------------------------ |
 | `/backstash/shared`     | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | the bucket (read, write, delete)                 |
 | `/backstash/shared`     | `SLACK_BOT_TOKEN`                          | Slack cards (skipped if unset)                   |
@@ -189,8 +196,8 @@ Remove the cron line (or `systemctl disable --now backstash@myapp.timer`), then
 | -------------------------------------------------- | --------------------------------------------------------------------------------------- |
 | `download failed`                                  | No release for that version yet, or the repo is private                                 |
 | `checksum mismatch`                                | Corrupted or tampered download: nothing was installed. Retry; if it persists, report it |
-| `infisical identity incomplete`                    | `identity.env` missing, or not in the config folder                                     |
-| `secrets not found in Infisical: S3_ACCESS_KEY_ID` | Wrong folder name, or the identity cannot read it                                       |
+| `aws identity incomplete` / `infisical identity incomplete` | `identity.env` missing or incomplete, or not in the config folder              |
+| `secrets not found in the secrets provider: S3_ACCESS_KEY_ID` | Wrong secret name or folder, or the identity cannot read it                  |
 | `container X exists but is not running`            | Wrong container name in the app file                                                    |
 
 More in [Operations](operations.md#troubleshooting).

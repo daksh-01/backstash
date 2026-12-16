@@ -1,6 +1,6 @@
 # Configuration
 
-Non-secret settings live in YAML. Secrets live in Infisical and are fetched on every run. Unknown
+Non-secret settings live in YAML. Secrets live in AWS Secrets Manager (or Infisical) and are fetched on every run. Unknown
 YAML keys are an error, and every problem in a file is reported at once.
 
 ## Example
@@ -8,7 +8,7 @@ YAML keys are an error, and every problem in a file is reported at once.
 ```
 ~/.config/backstash/
   config.yml               host-wide defaults: S3 endpoint, Slack channel, SMTP host, alert email
-  identity.env             Infisical machine identity (the only secret on disk, 0600)
+  identity.env             provider credentials, if no role is used (the only secret on disk, 0600)
   apps.d/myapp-prod.yml  one file per app and environment
 ```
 
@@ -35,7 +35,7 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `smtp.from` | `SMTP_USER` | Must be an address your provider lets you send as |
 | `alert_email_to` | | Who gets failure emails. Required if `smtp.host` is set, unless a topic has email subscribers |
 | `retention_days` | `30` | Host default. `0` turns pruning off |
-| `shared_secrets_path` | `/backstash/shared` | Infisical folder every app reads first |
+| `shared_secrets_path` | `/backstash/shared` | Secret (AWS) or folder (Infisical) every app reads first |
 | `staging_dir` | `~/.local/state/backstash/staging` | Private (0700) local folder backups are written to before upload |
 | `secrets_provider` | `infisical` | `infisical` or `aws` (Secrets Manager) |
 | `heartbeat_url` | | Dead-man's-switch URL pinged after every backup; `/fail` is appended on failure. Overridable per app |
@@ -56,7 +56,7 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `app` | yes | Lowercase letters, digits, dashes. Part of the storage path |
 | `environment` | no (`prod`) | Same rules. Selected with `--env` |
 | `bucket` | yes | One bucket per app |
-| `secrets_path` | yes | Infisical folder for this app. Wins over the shared folder |
+| `secrets_path` | yes | Secret (AWS) or folder (Infisical) for this app. Wins over the shared one |
 | `retention_days` | no | Overrides the host value. `0` disables pruning for this app |
 | `slack_channel` | no | Overrides the host channel |
 | `heartbeat_url`, `age_recipient` | no | Override the host values |
@@ -92,9 +92,10 @@ A snapshot is taken with `redis-cli --rdb`, which does not touch the server's ow
 | `path` | Absolute folder to archive |
 | `label` | Archive name prefix, default `files`. Letters, digits, `_ . -` |
 
-## Secrets (Infisical)
+## Secrets
 
-Read from `shared_secrets_path` and then the app's `secrets_path`; the app's value wins on a clash.
+Set `secrets_provider` in `config.yml`: `aws` (AWS Secrets Manager, see [Secrets](secrets.md)) or `infisical`
+(the default when the key is unset). Read from `shared_secrets_path` and then the app's `secrets_path`; the app's value wins on a clash.
 
 | Secret | Used for |
 |---|---|
@@ -103,7 +104,7 @@ Read from `shared_secrets_path` and then the app's `secrets_path`; the app's val
 | `SLACK_BOT_TOKEN` | Bot User OAuth Token (`xoxb-...`). Slack is skipped without it |
 | `SMTP_USER`, `SMTP_PASSWORD` | Failure email login |
 
-The Infisical identity comes from `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID`, `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET`
+With Infisical, the identity comes from `INFISICAL_UNIVERSAL_AUTH_CLIENT_ID`, `INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET`
 and `INFISICAL_PROJECT_ID` (optionally `INFISICAL_URL`, `INFISICAL_ENV`, default `prod`). If they are
 not in the environment they are read from `<config-dir>/identity.env`. Give this identity **read-only
 access to `/backstash/**` and nothing else**.
@@ -112,7 +113,7 @@ Optional secret `BACKUP_AGE_IDENTITY` (the `AGE-SECRET-KEY-1...` private key) is
 verify encrypted backups. Keep it out of the shared folder the backup identity reads if you want a stolen host
 to be unable to decrypt old backups: put it in a folder only operators can read, or pass it for the restore only.
 
-### AWS Secrets Manager instead of Infisical
+### AWS Secrets Manager
 
 Set `secrets_provider: aws` in `config.yml`. `shared_secrets_path` and each app's `secrets_path` are then
 Secrets Manager secret names (e.g. `/backstash/shared`), each a key/value secret whose JSON holds the

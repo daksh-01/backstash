@@ -215,7 +215,7 @@ type RedisTarget struct {
 	Container      string `yaml:"container"`
 	Host           string `yaml:"host"`
 	Port           int    `yaml:"port"`
-	PasswordSecret string `yaml:"password_secret"` // default REDIS_PASSWORD; optional if unset in Infisical
+	PasswordSecret string `yaml:"password_secret"` // default REDIS_PASSWORD; optional if unset in the secrets provider
 }
 
 // PasswordKey is the secret holding the password (default REDIS_PASSWORD).
