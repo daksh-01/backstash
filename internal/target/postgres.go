@@ -2,9 +2,11 @@ package target
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"strconv"
+	"strings"
 
 	"backstash/internal/config"
 	"backstash/internal/execx"
@@ -17,26 +19,33 @@ const restoreLockTimeout = "-c lock_timeout=30s"
 // In docker mode the host/port flags are omitted because the socket inside the official
 // Postgres image trusts local connections. The password is passed via the environment
 // (never in argv) and only when it is non-empty, so socket-trust containers are not broken
-// by an empty PGPASSWORD.
+// by an empty PGPASSWORD. In kubernetes mode the password travels over stdin (see execx.InPod).
 func pgCmd(target *config.PostgresTarget, password, tool string, args ...string) execx.Cmd {
 	conn := []string{"-h", target.Host, "-p", strconv.Itoa(target.Port), "-U", target.User}
 	if target.Mode != config.ModeTCP { // inside the container or pod: local socket, no host/port
 		conn = []string{"-U", target.User}
 	}
 	cmd := execx.Cmd{Name: tool, Args: append(conn, args...)}
-	// kubectl exec has no way to hide env values, so a kubernetes target relies on the socket trust.
-	if password != "" && target.Mode != config.ModeKubernetes {
+	// kubectl exec shows env values in argv, so a kubernetes target sends the password over stdin.
+	switch {
+	case password == "":
+	case target.Mode == config.ModeKubernetes:
+		cmd.Secret = []string{"PGPASSWORD=" + password}
+	default:
 		cmd.Env = []string{"PGPASSWORD=" + password}
 	}
 	return cmd
 }
 
-// pgPassword is required for tcp (the server checks it) and optional for docker, where the socket
-// inside the official image trusts local connections.
+// pgPassword is required for tcp (the server checks it) and optional for docker and kubernetes,
+// where the socket inside the official image trusts local connections.
 func (deps Deps) pgPassword(target *config.PostgresTarget) (string, error) {
 	password, ok := deps.Secrets.Get(target.PasswordKey())
 	if !ok && target.Mode == config.ModeTCP {
 		return "", ErrNoSecret{target.PasswordKey()}
+	}
+	if target.Mode == config.ModeKubernetes && strings.ContainsAny(password, "\r\n") {
+		return "", fmt.Errorf("secret %s contains a line break, which kubernetes mode cannot send", target.PasswordKey())
 	}
 	return password, nil
 }

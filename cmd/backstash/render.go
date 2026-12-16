@@ -136,3 +136,23 @@ func (client *cli) alarms() int {
 	}
 	return 0
 }
+
+// gate prints the answer of `backup --require-fresh`: one line per target, exit 1 if any is stale.
+// It never goes through the notifier, so it cannot touch alarms, heartbeats or metrics.
+func (client *cli) gate(rep report.Report) int {
+	if rep.Err != nil {
+		fmt.Fprintln(client.errw, "FAILED:", rep.Err)
+		return 1
+	}
+	for _, targetItem := range rep.Targets {
+		if targetItem.Err != nil {
+			fmt.Fprintf(client.out, "%s: STALE: %v\n", targetItem.Kind, targetItem.Err)
+		} else {
+			fmt.Fprintf(client.out, "%s: fresh: %s\n", targetItem.Kind, targetItem.Name)
+		}
+	}
+	if rep.Failed() {
+		return 1
+	}
+	return 0
+}

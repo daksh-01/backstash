@@ -58,6 +58,7 @@ Schedule `backup` with cron or a systemd timer; see [Install](docs/install.md).
 | [Install](docs/install.md)                    | Put it on a server, configure an app, schedule it                   |
 | [Secrets](docs/secrets.md)                    | AWS Secrets Manager setup, secret names, IAM policy, credentials    |
 | [Configuration](docs/configuration.md)        | Every config key, secret name, and the bucket layout                |
+| [Kubernetes](docs/kubernetes.md)              | In-cluster image, Argo CD PreSync backup, RBAC, config from env     |
 | [Usage](docs/usage.md)                        | Commands, flags and exit codes                                      |
 | [How it works](docs/how-it-works.md)          | Flow diagrams: backup, restore, retention, alerts                   |
 | [Operations](docs/operations.md)              | Restore safely, encryption, pruning, metrics, upgrade, troubleshoot |

@@ -281,3 +281,89 @@ redis: {mode: kubernetes, container: r}
 		testState.Fatalf("expected redis mode error, got %v", err)
 	}
 }
+
+func TestLoadFromEnvOnly(testState *testing.T) {
+	testState.Setenv(EnvHostConfig, hostYAML)
+	testState.Setenv(EnvAppConfig, myappYAML)
+	cfg, err := Load(testState.TempDir()) // no files at all
+	if err != nil {
+		testState.Fatal(err)
+	}
+	app, err := cfg.Lookup("myapp", "")
+	if err != nil || app.File != "$"+EnvAppConfig || app.Postgres.Port != 5432 {
+		testState.Fatalf("app=%+v err=%v", app, err)
+	}
+	if cfg.Host.S3.Region != "auto" {
+		testState.Errorf("host config not read from the environment: %+v", cfg.Host)
+	}
+}
+
+func TestEnvAppAddsToFilesAndRejectsDuplicates(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", hostYAML)
+	write(testState, dir, "apps.d/myapp-prod.yml", myappYAML)
+	testState.Setenv(EnvAppConfig, strings.Replace(myappYAML, "app: myapp", "app: other", 1))
+	cfg, err := Load(dir)
+	if err != nil || len(cfg.Apps) != 2 {
+		testState.Fatalf("apps=%d err=%v", len(cfg.Apps), err)
+	}
+	testState.Setenv(EnvAppConfig, myappYAML)
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "already defined") {
+		testState.Errorf("want duplicate error, got %v", err)
+	}
+}
+
+func TestEnvConfigIsStrict(testState *testing.T) {
+	testState.Setenv(EnvHostConfig, hostYAML)
+	testState.Setenv(EnvAppConfig, myappYAML+"typo_key: 1\n")
+	if _, err := Load(testState.TempDir()); err == nil || !strings.Contains(err.Error(), "typo_key") || !strings.Contains(err.Error(), EnvAppConfig) {
+		testState.Errorf("got %v", err)
+	}
+}
+
+func TestSecretsProvidersAndPaths(testState *testing.T) {
+	const app = `
+app: a
+bucket: b
+%s
+postgres: {mode: docker, container: pg, user: u, database: d}
+`
+	for _, tc := range []struct{ name, host, path, wantErr string }{
+		{"env needs no path", "secrets_provider: env", "", ""},
+		{"kubernetes ns/name", "secrets_provider: kubernetes", "secrets_path: ns/backup", ""},
+		{"kubernetes bare name", "secrets_provider: kubernetes", "secrets_path: backup", ""},
+		{"kubernetes rejects slash path", "secrets_provider: kubernetes", "secrets_path: /backstash/x", "namespace>/<secret>"},
+		{"kubernetes needs a path", "secrets_provider: kubernetes", "", "secrets_path is required"},
+		{"aws still needs a slash", "secrets_provider: aws", "secrets_path: x", "must start with '/'"},
+		{"unknown provider", "secrets_provider: vault", "", "must be infisical, aws, env or kubernetes"},
+	} {
+		dir := testState.TempDir()
+		write(testState, dir, "config.yml", tc.host+"\n")
+		write(testState, dir, "apps.d/a.yml", strings.Replace(app, "%s", tc.path, 1))
+		_, err := Load(dir)
+		if (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+			testState.Errorf("%s: err=%v, want %q", tc.name, err, tc.wantErr)
+		}
+	}
+}
+
+func TestLabelPrefixRetentionAndValidation(testState *testing.T) {
+	dir := testState.TempDir()
+	write(testState, dir, "config.yml", hostYAML)
+	write(testState, dir, "apps.d/a.yml", myappYAML+"labels:\n  predeploy: {retention_days: 7}\n  Bad_Name: {}\n")
+	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), `label "Bad_Name"`) {
+		testState.Fatalf("got %v", err)
+	}
+	write(testState, dir, "apps.d/a.yml", myappYAML+"labels:\n  predeploy: {retention_days: 7}\n")
+	cfg, err := Load(dir)
+	if err != nil {
+		testState.Fatal(err)
+	}
+	app, _ := cfg.Lookup("myapp", "")
+	if got := app.PrefixLabel(Postgres, "predeploy"); got != "myapp/prod/postgres-predeploy/" {
+		testState.Errorf("prefix %q", got)
+	}
+	if app.Prefix(Postgres) != "myapp/prod/postgres/" || cfg.RetentionFor(app, "predeploy") != 7 || cfg.RetentionFor(app, "") != DefaultRetentionDays || cfg.RetentionFor(app, "other") != DefaultRetentionDays {
+		testState.Error("default folder and retention must not change")
+	}
+}

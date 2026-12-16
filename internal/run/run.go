@@ -44,10 +44,18 @@ type Deps struct {
 	In     io.Reader // restore prompts
 	Out    io.Writer // user-facing output (not logs)
 
+	// Label selects the labeled set of backups (--label): its own folder and retention. "" is the default set.
+	Label string
+
 	FreeBytes func(dir string) (uint64, error) // free space in dir; nil means ask the OS
 
 	reader *bufio.Reader
 }
+
+// prefix is the bucket folder of kind for the selected label.
+func (deps *Deps) prefix(kind config.Kind) string { return deps.App.PrefixLabel(kind, deps.Label) }
+
+func (deps *Deps) retentionDays() int { return deps.Cfg.RetentionFor(deps.App, deps.Label) }
 
 func (deps *Deps) now() time.Time {
 	if deps.Target.Now != nil {
@@ -75,8 +83,10 @@ func (deps *Deps) readLine() (string, error) {
 
 // BackupOpts selects what a backup run does.
 type BackupOpts struct {
-	Only []config.Kind // empty means every configured target
-	Keep bool          // keep the local copy after upload
+	Only  []config.Kind // empty means every configured target
+	Keep  bool          // keep the local copy after upload
+	Wait  time.Duration // kubernetes Postgres: wait up to this long for the pod to be Ready first; 0 = don't
+	Check bool          // prove the dump is readable before uploading it (also on when check_backups is set)
 }
 
 func (deps *Deps) kinds(only []config.Kind) ([]config.Kind, error) {
@@ -155,7 +165,7 @@ func (deps *Deps) Backup(ctx context.Context, options BackupOpts) report.Report 
 	// Pass per-kind prefixes so we never delete another app's local copies from
 	// the shared staging directory.
 	for _, kind := range kinds {
-		retention.PruneLocal(deps.Target.StagingDir, deps.now(), deps.Cfg.Retention(deps.App), deps.App.TargetLabel(kind))
+		retention.PruneLocal(deps.Target.StagingDir, deps.now(), deps.retentionDays(), deps.App.TargetLabel(kind))
 	}
 	rep.Duration = time.Since(start)
 	return rep
@@ -172,8 +182,17 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 		}
 	}()
 
+	if kind == config.Postgres && options.Wait > 0 && deps.App.Postgres.Mode == config.ModeKubernetes {
+		log.Info("waiting for the postgres pod", "pod", deps.App.Postgres.Pod, "up to", options.Wait)
+		if err := deps.Target.WaitPod(ctx, deps.App.Postgres, options.Wait); err != nil {
+			log.Error("pod not ready", "err", err)
+			res.Err = err
+			return res
+		}
+	}
+
 	// History is read once: it sizes the free-space check and the size sanity check.
-	history, _ := deps.Store.List(ctx, deps.App.Prefix(kind))
+	history, _ := deps.Store.List(ctx, deps.prefix(kind))
 	if err := deps.checkDisk(history); err != nil {
 		log.Error("not enough disk", "err", err)
 		res.Err = err
@@ -186,6 +205,15 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 		return res
 	}
 	log.Info("dumped", "file", art.Name, "bytes", art.Size)
+	if options.Check || deps.Cfg.CheckBackups(deps.App) {
+		if err := deps.check(ctx, kind, art.Path); err != nil {
+			_ = os.Remove(art.Path) // a dump that cannot be read must never be uploaded or kept
+			log.Error("backup check failed", "err", err)
+			res.Err = fmt.Errorf("%s failed its check and was not uploaded: %w", art.Name, err)
+			return res
+		}
+		log.Info("checked", "file", art.Name)
+	}
 
 	if recipient := deps.Cfg.Recipient(deps.App); recipient != "" {
 		if art, err = deps.seal(art, recipient); err != nil {
@@ -199,7 +227,7 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 		res.Note = warn
 	}
 
-	key := deps.App.Prefix(kind) + art.Name
+	key := deps.prefix(kind) + art.Name
 	if err := deps.Store.Upload(ctx, art.Path, key); err != nil {
 		log.Error("upload failed", "err", err)
 		res.Err = fmt.Errorf("%w (local file kept at %s)", err, art.Path)
@@ -212,7 +240,7 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 	}
 
 	// A prune failure must not fail a backup that was stored: it is logged and shown.
-	pruned, err := retention.Prune(ctx, deps.Store, deps.App.Prefix(kind), deps.now(), deps.Cfg.Retention(deps.App),
+	pruned, err := retention.Prune(ctx, deps.Store, deps.prefix(kind), deps.now(), deps.retentionDays(),
 		retention.Options{Max: deps.Cfg.MaxPrune()})
 	if err != nil {
 		log.Warn("prune failed", "err", err)
@@ -221,6 +249,19 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 	}
 	res.Pruned = len(pruned)
 	return res
+}
+
+// check proves a freshly taken dump is readable, without touching any live database:
+// pg_restore --list for Postgres, the RDB header for Redis, a full read of the archive for files.
+func (deps *Deps) check(ctx context.Context, kind config.Kind, path string) error {
+	switch kind {
+	case config.Postgres:
+		return deps.Target.ListPostgres(ctx, deps.App.Postgres, path)
+	case config.Redis:
+		return target.ValidateRDB(path)
+	default:
+		return target.VerifyFiles(path)
+	}
 }
 
 // seal encrypts the staged dump for recipient and removes the plaintext, so only ciphertext is
@@ -279,7 +320,7 @@ func (deps *Deps) Prune(ctx context.Context, opts PruneOpts) report.Report {
 	}
 	for _, kind := range deps.App.Kinds() {
 		targetResult := report.Target{Kind: kind}
-		gone, err := retention.Prune(ctx, deps.Store, deps.App.Prefix(kind), deps.now(), deps.Cfg.Retention(deps.App),
+		gone, err := retention.Prune(ctx, deps.Store, deps.prefix(kind), deps.now(), deps.retentionDays(),
 			retention.Options{DryRun: opts.DryRun, Max: limit})
 		targetResult.Err = err
 		if opts.DryRun {
@@ -311,12 +352,12 @@ func (deps *Deps) List(ctx context.Context, only []config.Kind) error {
 		return err
 	}
 	for _, kind := range kinds {
-		objs, err := deps.Store.List(ctx, deps.App.Prefix(kind))
+		objs, err := deps.Store.List(ctx, deps.prefix(kind))
 		if err != nil {
 			return err
 		}
 		newestFirst(objs)
-		deps.say("%s (%s)", kind, deps.App.Prefix(kind))
+		deps.say("%s (%s)", kind, deps.prefix(kind))
 		if len(objs) == 0 {
 			deps.say("  (none)")
 		}
@@ -328,7 +369,7 @@ func (deps *Deps) List(ctx context.Context, only []config.Kind) error {
 }
 
 func (deps *Deps) pick(ctx context.Context, kind config.Kind) (string, error) {
-	objs, err := deps.Store.List(ctx, deps.App.Prefix(kind))
+	objs, err := deps.Store.List(ctx, deps.prefix(kind))
 	if err != nil {
 		return "", err
 	}
@@ -389,7 +430,7 @@ func (deps *Deps) confirm(kind config.Kind, backup string, yes bool) error {
 
 // resolveKey is the object to restore: the one named, or the one picked from the list.
 func (deps *Deps) resolveKey(ctx context.Context, kind config.Kind, name string) (string, error) {
-	prefix := deps.App.Prefix(kind)
+	prefix := deps.prefix(kind)
 	switch {
 	case name == "":
 		return deps.pick(ctx, kind)

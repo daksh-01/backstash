@@ -128,16 +128,45 @@ type Host struct {
 	AlertEmailTo      string `yaml:"alert_email_to"`
 	RetentionDays     *int   `yaml:"retention_days"`
 	SharedSecretsPath string `yaml:"shared_secrets_path"`
-	SecretsProvider   string `yaml:"secrets_provider"` // infisical (default) or aws
+	SecretsProvider   string `yaml:"secrets_provider"` // infisical (default), aws, env or kubernetes
 	StagingDir        string `yaml:"staging_dir"`
 	HeartbeatURL      string `yaml:"heartbeat_url"`      // pinged after each backup; "/fail" is appended on failure
 	AgeRecipient      string `yaml:"age_recipient"`      // age public key: encrypt every backup before upload
 	MetricsDir        string `yaml:"metrics_dir"`        // write Prometheus textfile metrics here
 	SecretsCacheDays  int    `yaml:"secrets_cache_days"` // reuse last-good secrets for this long if the provider is down; 0 = off
 	MaxPrune          *int   `yaml:"max_prune"`          // most backups one prune may delete (default 10, 0 = no limit)
+	CheckBackups      *bool  `yaml:"check_backups"`      // prove every dump is readable right after it is taken
 
 	Topics map[string]Topic `yaml:"topics"` // named subscriber lists for alarm notifications
 	Alarm  Alarm            `yaml:"alarm"`
+}
+
+// Secrets providers.
+const (
+	ProviderInfisical  = "infisical"  // the default
+	ProviderAWS        = "aws"        // AWS Secrets Manager
+	ProviderEnv        = "env"        // the process environment (a pod's envFrom)
+	ProviderKubernetes = "kubernetes" // a Kubernetes Secret, read with the pod's ServiceAccount
+)
+
+// Provider is the effective secrets provider.
+func (host Host) Provider() string { return cmp.Or(host.SecretsProvider, ProviderInfisical) }
+
+var kubeSecretRe = regexp.MustCompile(`^([a-z0-9][a-z0-9.-]*/)?[a-z0-9][a-z0-9.-]*$`)
+
+// checkSecretsPath checks a secrets path for the shape the provider expects.
+func checkSecretsPath(probs *problems, key, path, provider string) {
+	switch provider {
+	case ProviderKubernetes:
+		if !kubeSecretRe.MatchString(path) {
+			probs.addf("%s must be <namespace>/<secret> or <secret> for the kubernetes provider (got %q)", key, path)
+		}
+	case ProviderEnv: // ignored: every variable of the process is read
+	default:
+		if !strings.HasPrefix(path, "/") {
+			probs.addf("%s must start with '/' (got %q)", key, path)
+		}
+	}
 }
 
 // Topic is a named list of subscribers, like an SNS topic: every subscriber hears every message.
@@ -181,6 +210,10 @@ type App struct {
 	HeartbeatURL  string   `yaml:"heartbeat_url"` // overrides the host value
 	AgeRecipient  string   `yaml:"age_recipient"` // overrides the host value
 	AlarmTopics   []string `yaml:"alarm_topics"`  // overrides alarm.topics; [] turns the alarm off for this app
+	CheckBackups  *bool    `yaml:"check_backups"` // overrides the host value
+
+	// Labels tell backups apart (backup --label predeploy) and may carry their own retention.
+	Labels map[string]Label `yaml:"labels"`
 
 	Postgres *PostgresTarget `yaml:"postgres"`
 	Redis    *RedisTarget    `yaml:"redis"`
@@ -188,6 +221,11 @@ type App struct {
 
 	// File is where this app was loaded from, for error messages.
 	File string `yaml:"-"`
+}
+
+// Label is the per-label settings of an app. Unset values fall back to the app's.
+type Label struct {
+	RetentionDays *int `yaml:"retention_days"`
 }
 
 type PostgresTarget struct {
@@ -215,7 +253,7 @@ type RedisTarget struct {
 	Container      string `yaml:"container"`
 	Host           string `yaml:"host"`
 	Port           int    `yaml:"port"`
-	PasswordSecret string `yaml:"password_secret"` // default REDIS_PASSWORD; optional if unset in Infisical
+	PasswordSecret string `yaml:"password_secret"` // default REDIS_PASSWORD; optional if unset in the secrets provider
 }
 
 // PasswordKey is the secret holding the password (default REDIS_PASSWORD).
@@ -251,6 +289,25 @@ func (cfg *Config) Retention(app *App) int {
 		return *cfg.Host.RetentionDays
 	}
 	return DefaultRetentionDays
+}
+
+// CheckBackups reports whether every backup is checked right after the dump (app, then host; default off).
+func (cfg *Config) CheckBackups(app *App) bool {
+	switch {
+	case app.CheckBackups != nil:
+		return *app.CheckBackups
+	case cfg.Host.CheckBackups != nil:
+		return *cfg.Host.CheckBackups
+	}
+	return false
+}
+
+// RetentionFor is the retention in days for backups taken with label: the label's own, else Retention.
+func (cfg *Config) RetentionFor(app *App, label string) int {
+	if lab, ok := app.Labels[label]; ok && lab.RetentionDays != nil {
+		return *lab.RetentionDays
+	}
+	return cfg.Retention(app)
 }
 
 // Heartbeat is the effective heartbeat URL (app, then host); "" means none.
@@ -294,8 +351,23 @@ func (cfg *Config) MaxPrune() int {
 }
 
 // Prefix is the folder inside the app's bucket holding backups of kind k, ending in "/".
-func (app *App) Prefix(kind Kind) string {
+func (app *App) Prefix(kind Kind) string { return app.PrefixLabel(kind, "") }
+
+// PrefixLabel is Prefix for backups taken with label. A label gets a sibling folder
+// (<app>/<env>/<kind>-<label>/), so pruning one never sees the other's backups. "" is the default folder.
+func (app *App) PrefixLabel(kind Kind, label string) string {
+	if label != "" {
+		return fmt.Sprintf("%s/%s/%s-%s/", app.Name, app.Environment, kind, label)
+	}
 	return fmt.Sprintf("%s/%s/%s/", app.Name, app.Environment, kind)
+}
+
+// ValidateLabel checks a label given on the command line or in the app file.
+func ValidateLabel(label string) error {
+	if label != "" && !slugRe.MatchString(label) {
+		return fmt.Errorf("label %q must be lowercase letters, digits and dashes", label)
+	}
+	return nil
 }
 
 // Kinds lists the targets this app configures, in run order.
@@ -342,15 +414,29 @@ func (cfg *Config) Lookup(appName, env string) (*App, error) {
 	return nil, fmt.Errorf("no app %q in environment %q (configured: %s)", appName, env, strings.Join(known, ", "))
 }
 
-// Load reads dir/config.yml and dir/apps.d/*.yml. Unknown keys are errors, and every
-// problem found is reported at once rather than one per run.
+// Environment variables that carry config inline, for pods where writing files is awkward
+// (set them from a ConfigMap with env/valueFrom).
+const (
+	EnvHostConfig = "BACKSTASH_HOST_CONFIG" // the config.yml document; when set, config.yml is not read
+	EnvAppConfig  = "BACKSTASH_APP_CONFIG"  // one apps.d document, added to the files in apps.d
+)
+
+// Load reads dir/config.yml and dir/apps.d/*.yml, plus the documents in BACKSTASH_HOST_CONFIG and
+// BACKSTASH_APP_CONFIG. Unknown keys are errors, and every problem found is reported at once
+// rather than one per run.
 func Load(dir string) (*Config, error) {
 	cfg := &Config{Apps: map[string]*App{}}
 	var errs []error
 
 	hostPath := filepath.Join(dir, "config.yml")
-	if err := decodeFile(hostPath, &cfg.Host); err != nil {
-		return nil, err // nothing else makes sense without the host file
+	var hostErr error
+	if inline := os.Getenv(EnvHostConfig); inline != "" {
+		hostPath, hostErr = "$"+EnvHostConfig, decodeBytes("$"+EnvHostConfig, []byte(inline), &cfg.Host)
+	} else {
+		hostErr = decodeFile(hostPath, &cfg.Host)
+	}
+	if hostErr != nil {
+		return nil, hostErr // nothing else makes sense without the host file
 	}
 	errs = append(errs, cfg.Host.validate(hostPath)...)
 
@@ -365,14 +451,23 @@ func Load(dir string) (*Config, error) {
 	}
 	files := append(ymlFiles, yamlFiles...)
 	slices.Sort(files)
+	if os.Getenv(EnvAppConfig) != "" {
+		files = append(files, "$"+EnvAppConfig) // loaded below from the environment, not from disk
+	}
 	for _, filePath := range files {
 		app := &App{File: filePath}
-		if err := decodeFile(filePath, app); err != nil {
+		var err error
+		if filePath == "$"+EnvAppConfig {
+			err = decodeBytes(filePath, []byte(os.Getenv(EnvAppConfig)), app)
+		} else {
+			err = decodeFile(filePath, app)
+		}
+		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		app.applyDefaults()
-		errs = append(errs, app.validate()...)
+		errs = append(errs, app.validate(cfg.Host.Provider())...)
 		topicProbs := problems{file: filePath}
 		cfg.Host.checkTopicRefs(&topicProbs, "alarm_topics", app.AlarmTopics)
 		errs = append(errs, topicProbs.errs...)
@@ -383,7 +478,7 @@ func Load(dir string) (*Config, error) {
 		cfg.Apps[app.Key()] = app
 	}
 	if len(files) == 0 {
-		errs = append(errs, fmt.Errorf("%s: no app files found", filepath.Join(dir, "apps.d")))
+		errs = append(errs, fmt.Errorf("%s: no app files found (or set %s)", filepath.Join(dir, "apps.d"), EnvAppConfig))
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
@@ -396,10 +491,15 @@ func decodeFile(path string, into any) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
+	return decodeBytes(path, raw, into)
+}
+
+// decodeBytes strictly decodes one YAML document; name is only for error messages.
+func decodeBytes(name string, raw []byte, into any) error {
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(into); err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	return nil
 }
@@ -438,11 +538,11 @@ func (host *Host) validate(path string) []error {
 		probs.addf("smtp.host is set but alert_email_to is not")
 	}
 	host.validateTopics(&probs)
-	if host.SharedSecretsPath != "" && !strings.HasPrefix(host.SharedSecretsPath, "/") {
-		probs.addf("shared_secrets_path must start with '/' (got %q)", host.SharedSecretsPath)
+	if p := host.SecretsProvider; !slices.Contains([]string{"", ProviderInfisical, ProviderAWS, ProviderEnv, ProviderKubernetes}, p) {
+		probs.addf("secrets_provider must be infisical, aws, env or kubernetes (got %q)", p)
 	}
-	if p := host.SecretsProvider; p != "" && p != "infisical" && p != "aws" {
-		probs.addf("secrets_provider must be infisical or aws (got %q)", p)
+	if host.SharedSecretsPath != "" {
+		checkSecretsPath(&probs, "shared_secrets_path", host.SharedSecretsPath, host.Provider())
 	}
 	if host.MaxPrune != nil && *host.MaxPrune < 0 {
 		probs.addf("max_prune must be >= 0")
@@ -517,7 +617,7 @@ func validateShared(probs *problems, heartbeat, recipient string) {
 	}
 }
 
-func (app *App) validate() []error {
+func (app *App) validate(provider string) []error {
 	probs := problems{file: app.File}
 	if !slugRe.MatchString(app.Name) {
 		probs.addf("app %q must be lowercase letters, digits and dashes", app.Name)
@@ -528,15 +628,24 @@ func (app *App) validate() []error {
 	if app.Bucket == "" {
 		probs.addf("bucket is required")
 	}
-	if app.SecretsPath == "" {
+	switch {
+	case app.SecretsPath != "":
+		checkSecretsPath(&probs, "secrets_path", app.SecretsPath, provider)
+	case provider != ProviderEnv:
 		probs.addf("secrets_path is required")
-	} else if !strings.HasPrefix(app.SecretsPath, "/") {
-		probs.addf("secrets_path must start with '/' (got %q)", app.SecretsPath)
 	}
 	if app.RetentionDays != nil && *app.RetentionDays < 0 {
 		probs.addf("retention_days must be >= 0")
 	}
 	validateShared(&probs, app.HeartbeatURL, app.AgeRecipient)
+	for _, name := range slices.Sorted(maps.Keys(app.Labels)) {
+		if err := ValidateLabel(name); err != nil {
+			probs.addf("labels: %v", err)
+		}
+		if days := app.Labels[name].RetentionDays; days != nil && *days < 0 {
+			probs.addf("labels.%s.retention_days must be >= 0", name)
+		}
+	}
 	if len(app.Kinds()) == 0 {
 		probs.addf("configure at least one of postgres, redis, files")
 	}

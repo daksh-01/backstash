@@ -28,6 +28,7 @@ type Deps struct {
 	Secrets    secrets.Set
 	StagingDir string
 	Now        func() time.Time
+	Sleep      func(time.Duration) // nil means time.Sleep; tests replace it
 }
 
 // Artifact is a finished local backup file.
@@ -112,4 +113,6 @@ func finish(path, name string, err error) (Artifact, error) {
 // ErrNoSecret says which secret a target needs and could not find.
 type ErrNoSecret struct{ Name string }
 
-func (err ErrNoSecret) Error() string { return "secret " + err.Name + " not found in Infisical" }
+func (err ErrNoSecret) Error() string {
+	return "secret " + err.Name + " not found in the secrets provider"
+}

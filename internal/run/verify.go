@@ -12,7 +12,6 @@ import (
 	"backstash/internal/report"
 	"backstash/internal/retention"
 	"backstash/internal/storage"
-	"backstash/internal/target"
 )
 
 // Verify downloads the newest backup of each target and proves it is readable, without touching
@@ -37,7 +36,7 @@ func (deps *Deps) verifyOne(ctx context.Context, kind config.Kind) (res report.T
 			res.Err = fmt.Errorf("unexpected error: %v", panicVal)
 		}
 	}()
-	objs, err := deps.Store.List(ctx, deps.App.Prefix(kind))
+	objs, err := deps.Store.List(ctx, deps.prefix(kind))
 	if err != nil {
 		res.Err = err
 		return res
@@ -63,15 +62,7 @@ func (deps *Deps) verifyOne(ctx context.Context, kind config.Kind) (res report.T
 	}
 	defer func() { _ = os.Remove(local) }()
 
-	switch kind {
-	case config.Postgres:
-		err = deps.Target.ListPostgres(ctx, deps.App.Postgres, local)
-	case config.Redis:
-		err = target.ValidateRDB(local)
-	default:
-		err = target.VerifyFiles(local)
-	}
-	if err != nil {
+	if err = deps.check(ctx, kind, local); err != nil {
 		res.Err = fmt.Errorf("%s is not a valid backup: %w", res.Name, err)
 		return res
 	}

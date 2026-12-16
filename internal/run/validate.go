@@ -111,7 +111,7 @@ func (deps *Deps) Validate(ctx context.Context, sec secrets.Set, lookPath func(s
 	for _, name := range deps.requiredSecrets() {
 		var err error
 		if _, ok := sec.Get(name); !ok {
-			err = errors.New("not found in Infisical")
+			err = errors.New("not found in the secrets provider")
 		}
 		add("secret "+name, err)
 	}

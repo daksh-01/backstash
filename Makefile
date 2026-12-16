@@ -2,7 +2,7 @@
 MIN_COVER ?= 75
 VERSION   ?= dev
 
-.PHONY: check fmt lint test cover integration build
+.PHONY: check fmt lint test cover integration build image
 
 check: fmt lint test ## everything CI runs except integration and the vulnerability scan
 
@@ -27,3 +27,7 @@ integration: ## needs the IT_* services; see internal/integration and the CI job
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/backstash ./cmd/backstash
+
+PG_MAJOR ?= 16
+image: ## container image with kubectl and the pg_dump of PG_MAJOR; see docs/kubernetes.md
+	docker build --build-arg PG_MAJOR=$(PG_MAJOR) --build-arg VERSION=$(VERSION) -t backstash:$(VERSION)-pg$(PG_MAJOR) .

@@ -540,3 +540,92 @@ func TestValidateChecksKubernetesPod(testState *testing.T) {
 		testState.Error("kubectl not required")
 	}
 }
+
+func TestLabelKeepsItsOwnFolderAndRetention(testState *testing.T) {
+	depsInstance, memoryStore, _ := setup(testState, happy(), "")
+	depsInstance.Label = "predeploy"
+	week := 7
+	depsInstance.App.Labels = map[string]config.Label{"predeploy": {RetentionDays: &week}}
+	memoryStore.put("myapp/prod/postgres-predeploy/myapp-20261101-020000.dump", "old", 20*24*time.Hour) // past 7 days
+	memoryStore.put("myapp/prod/postgres/myapp-20261101-020000.dump", "cron", 20*24*time.Hour)          // inside the app's 30 days
+	rep := depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}})
+	if rep.Failed() {
+		testState.Fatalf("report: %+v", rep)
+	}
+	if _, ok := memoryStore.data["myapp/prod/postgres-predeploy/myapp-20261123-020005.dump"]; !ok {
+		testState.Errorf("labeled backup not stored under its own folder: %v", keysOf(memoryStore.data))
+	}
+	if want := []string{"myapp/prod/postgres-predeploy/myapp-20261101-020000.dump"}; !slices.Equal(memoryStore.deleted, want) {
+		testState.Errorf("deleted %v, want only the labeled backup past its own retention", memoryStore.deleted)
+	}
+}
+
+func TestCheckedBackupThatCannotBeListedIsNotUploaded(testState *testing.T) {
+	fakeExec := happy()
+	dump := fakeExec.Handler
+	fakeExec.Handler = func(cmd execx.Cmd) error {
+		if slices.Contains(cmd.Args, "pg_restore") {
+			return errors.New("pg_restore failed (exit 1): not a valid archive")
+		}
+		return dump(cmd)
+	}
+	depsInstance, memoryStore, _ := setup(testState, fakeExec, "")
+	rep := depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}, Check: true})
+	if !rep.Failed() || !strings.Contains(rep.Targets[0].Err.Error(), "failed its check") {
+		testState.Fatalf("report: %+v", rep)
+	}
+	if len(memoryStore.data) != 0 {
+		testState.Errorf("uploaded despite the failed check: %v", keysOf(memoryStore.data))
+	}
+	if left, _ := os.ReadDir(depsInstance.Target.StagingDir); len(left) != 1 || left[0].Name() != ".lock" {
+		testState.Errorf("the unreadable dump must be removed: %v", left)
+	}
+}
+
+func TestCheckBackupsConfigTurnsTheCheckOn(testState *testing.T) {
+	fakeExec := happy()
+	depsInstance, _, _ := setup(testState, fakeExec, "")
+	on := true
+	depsInstance.App.CheckBackups = &on
+	depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}})
+	if !slices.ContainsFunc(fakeExec.Calls, func(cmd execx.Cmd) bool { return slices.Contains(cmd.Args, "pg_restore") }) {
+		testState.Errorf("pg_restore --list was not run: %+v", fakeExec.Calls)
+	}
+}
+
+func TestFreshGate(testState *testing.T) {
+	depsInstance, memoryStore, _ := setup(testState, happy(), "")
+	memoryStore.put("myapp/prod/postgres/myapp-20261123-015500.dump", "x", 5*time.Minute)
+	memoryStore.put("myapp/prod/redis/redis-20261122-020000.rdb", "x", 24*time.Hour)
+	memoryStore.put("myapp/prod/postgres-predeploy/myapp-20261123-020000.dump", "x", 5*time.Second) // other label: not counted
+	rep := depsInstance.Fresh(context.Background(), []config.Kind{config.Postgres, config.Redis, config.Files}, 10*time.Minute)
+	if !rep.Silent || len(rep.Targets) != 3 {
+		testState.Fatalf("report: %+v", rep)
+	}
+	if rep.Targets[0].Err != nil || rep.Targets[0].Name != "myapp-20261123-015500.dump" {
+		testState.Errorf("fresh postgres: %+v", rep.Targets[0])
+	}
+	if err := rep.Targets[1].Err; err == nil || !strings.Contains(err.Error(), "24h0m0s old (limit 10m0s)") {
+		testState.Errorf("stale redis: %v", err)
+	}
+	if err := rep.Targets[2].Err; err == nil || !strings.Contains(err.Error(), "no backup found") {
+		testState.Errorf("empty files: %v", err)
+	}
+	depsInstance.Label = "predeploy"
+	if rep := depsInstance.Fresh(context.Background(), []config.Kind{config.Postgres}, 10*time.Minute); rep.Failed() {
+		testState.Errorf("label gate: %+v", rep)
+	}
+	if len(depsInstance.Target.Run.(*execx.Fake).Calls) != 0 || len(memoryStore.deleted) != 0 {
+		testState.Error("a gate must run nothing and delete nothing")
+	}
+}
+
+func TestBackupWaitsForTheKubernetesPodFirst(testState *testing.T) {
+	fakeExec := happy()
+	depsInstance, _, _ := setup(testState, fakeExec, "")
+	depsInstance.App.Postgres = &config.PostgresTarget{Mode: config.ModeKubernetes, Namespace: "n", Pod: "postgres-0", User: "u", Database: "d"}
+	rep := depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}, Wait: time.Minute})
+	if rep.Failed() || fakeExec.Calls[0].Name != "kubectl" || fakeExec.Calls[0].Args[0] != "wait" {
+		testState.Fatalf("report=%+v first call=%v", rep, fakeExec.Calls[0])
+	}
+}

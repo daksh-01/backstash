@@ -66,10 +66,16 @@ want=$(awk -v f="$asset" '{ n = $2; sub(/^\*/, "", n) } n == f { print $1 }' "$t
 [ "$(sha "$tmp/$asset")" = "$want" ] || die "checksum mismatch for $asset; refusing to install"
 
 # The checksum only proves the download is intact. With an authenticated gh, also prove it was built
-# by this repo's release workflow.
-if [ -z "${BACKSTASH_BASE_URL:-}" ] && command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+# by this repo's release workflow. Always say which checks actually ran.
+if [ -n "${BACKSTASH_BASE_URL:-}" ]; then
+  say "Checked: sha256 checksum. Build provenance NOT checked (BACKSTASH_BASE_URL is set)"
+elif ! command -v gh >/dev/null 2>&1; then
+  say "Checked: sha256 checksum. Build provenance NOT checked (install gh and run 'gh auth login' to enable it)"
+elif ! gh auth status >/dev/null 2>&1; then
+  say "Checked: sha256 checksum. Build provenance NOT checked (gh is not logged in: run 'gh auth login')"
+else
   gh attestation verify "$tmp/$asset" --repo "$REPO" >/dev/null 2>&1 || die "build provenance verification failed"
-  say "Verified build provenance"
+  say "Checked: sha256 checksum and build provenance (gh attestation verify)"
 fi
 
 dir=${BACKSTASH_INSTALL_DIR:-}

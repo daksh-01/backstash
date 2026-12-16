@@ -29,10 +29,11 @@ CI is `.github/workflows/ci.yml`. Release: push a `v*` tag; `release.yml` builds
 `cmd/backstash/` handles CLI entrypoint and OS signals (`main.go`), command dispatch and options (`cli.go`), and console output rendering (`render.go`); the logic is in `internal/`:
 
 - `config`: `config.yml` + `apps.d/*.yml` loading, validation (all errors at once, unknown keys rejected),
-  retention precedence, `Prefix(kind)` = `<app>/<env>/<kind>/`.
-- `secrets`: Infisical over REST (universal auth); `Set.String()` never prints values.
+  retention precedence, `Prefix(kind)` = `<app>/<env>/<kind>/`, `PrefixLabel` adds a sibling `<kind>-<label>/` folder with its own retention; config can also come inline from `BACKSTASH_HOST_CONFIG`/`BACKSTASH_APP_CONFIG`.
+- `secrets`: sources behind `secrets_provider`: Infisical (REST, universal auth), AWS Secrets Manager, `Env` (process environment)
+  and `Kube` (a Secret via the pod ServiceAccount); `Set.String()` never prints values.
 - `execx`: `Runner` interface, real `Exec` and a recording `Fake`. `InContainer` is the only place that builds
-  `docker exec`. Secrets go in `Cmd.Env` (forwarded by name), never argv.
+  `docker exec`. Secrets go in `Cmd.Env` (forwarded by name), never argv; `InPod` takes them in `Cmd.Secret` and sends them over stdin.
 - `target`: `DumpPostgres/Redis/Files` and restores. Stage to a 0700 dir as 0600 files; a failed or empty
   dump deletes its file.
 - `storage`: `Store` interface + S3 client (checksums only `WhenRequired` so R2/MinIO accept it).

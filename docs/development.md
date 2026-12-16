@@ -61,6 +61,9 @@ git tag v0.1.0 && git push --tags      # or v0.1.0-rc.1 for a pre-release
    generated notes (a `-suffix` makes it a pre-release).
 4. **Smoke**: downloads the published assets, checks the checksums, runs the binary, and verifies the
    attestation with `gh attestation verify`.
+5. **Image**: builds `ghcr.io/<owner>/backstash:<tag>-pg15|16|17` (amd64 and arm64, from the `Dockerfile`), attests
+   its provenance and runs it. The release needs `packages: write` for this job; the first push creates the package,
+   which you may need to make public once in the repository's package settings. See [Kubernetes](kubernetes.md).
 
 The asset names (`backstash_linux_amd64`, `backstash_linux_arm64`, `checksums.txt`) are a stable contract for
 anything that installs releases: `checksums.txt` is `sha256sum` output for each binary, so an installer can

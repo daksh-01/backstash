@@ -277,3 +277,16 @@ func TestAlarmsShowsEachAppsState(testState *testing.T) {
 		testState.Errorf("missing config: code %d", code)
 	}
 }
+
+func TestGateExitCodeAndOutput(testState *testing.T) {
+	var out, errw bytes.Buffer
+	client := &cli{out: &out, errw: &errw}
+	fresh := report.Report{Targets: []report.Target{{Kind: config.Postgres, Name: "d-20261123-020000.dump"}}}
+	if code := client.gate(fresh); code != 0 || !strings.Contains(out.String(), "postgres: fresh") {
+		testState.Errorf("fresh: %d %q", code, out.String())
+	}
+	stale := report.Report{Targets: []report.Target{{Kind: config.Postgres, Err: errors.New("newest backup is 3h old")}}}
+	if code := client.gate(stale); code != 1 || !strings.Contains(out.String(), "postgres: STALE") {
+		testState.Errorf("stale: %d %q", code, out.String())
+	}
+}

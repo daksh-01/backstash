@@ -17,6 +17,7 @@ import (
 
 type cli struct {
 	dir, env string
+	label    string // --label: which set of backups to act on
 	in       io.Reader
 	out      io.Writer
 	errw     io.Writer
@@ -30,7 +31,18 @@ func (client *cli) dispatch(ctx context.Context, cmd string, opts options) int {
 		return client.validate(ctx, opts.arg(0))
 	case "backup":
 		return client.withOneApp(ctx, cmd, opts, func(deps *run.Deps, notifier run.Notifier) int {
-			return client.finish(ctx, notifier, deps.Backup(ctx, run.BackupOpts{Only: opts.only, Keep: opts.keep}))
+			if opts.fresh < 0 {
+				fmt.Fprintln(client.errw, "error: --require-fresh must be a positive duration such as 10m")
+				return 2
+			}
+			if opts.fresh > 0 { // a gate answer: no backup is taken and no alert is sent
+				return client.gate(deps.Fresh(ctx, opts.only, opts.fresh))
+			}
+			backup := run.BackupOpts{Only: opts.only, Keep: opts.keep, Check: opts.check}
+			if opts.wait {
+				backup.Wait = opts.waitFor
+			}
+			return client.finish(ctx, notifier, deps.Backup(ctx, backup))
 		})
 	case "prune":
 		return client.withOneApp(ctx, cmd, opts, func(deps *run.Deps, notifier run.Notifier) int {
@@ -118,6 +130,7 @@ func (client *cli) withApp(ctx context.Context, appName string, action report.Ac
 		client.notifyStartupFailure(ctx, cfg, app, action, err)
 		return client.fail(err)
 	}
+	deps.Label = client.label
 	deps.Store, err = run.NewStore(cfg, app, sec)
 	if err != nil {
 		client.notifyStartupFailure(ctx, cfg, app, action, err)

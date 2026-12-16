@@ -16,7 +16,7 @@ import (
 	"backstash/internal/target"
 )
 
-// Standard Infisical key names. Targets may override their own password key in the YAML.
+// Standard secret key names. Targets may override their own password key in the YAML.
 const (
 	SecretS3KeyID     = "S3_ACCESS_KEY_ID"
 	SecretS3Secret    = "S3_SECRET_ACCESS_KEY"
@@ -27,25 +27,36 @@ const (
 	sharedSecretsPath = "/backstash/shared"
 )
 
-// SecretPaths are the Infisical folders for an app: shared first, then the app (app wins).
+// SecretPaths are the secret names (AWS) or folders (Infisical) for an app: shared first, then the app (app wins).
 func SecretPaths(cfg *config.Config, app *config.App) []string {
 	shared := cfg.Host.SharedSecretsPath
+	switch cfg.Host.Provider() {
+	case config.ProviderEnv:
+		return []string{"env"} // the path is ignored: one read of the whole environment
+	case config.ProviderKubernetes:
+		return []string{shared, app.SecretsPath} // no default shared Secret; an empty path is skipped
+	}
 	if shared == "" {
 		shared = sharedSecretsPath
 	}
 	return []string{shared, app.SecretsPath}
 }
 
-// Open resolves secrets from Infisical and initializes Deps for app.
+// Open resolves secrets from the configured provider and initializes Deps for app.
 func Open(ctx context.Context, cfg *config.Config, app *config.App, configDir string, in io.Reader, out io.Writer, log *slog.Logger, runner execx.Runner) (*Deps, secrets.Set, error) {
 	if runner == nil {
 		runner = execx.Exec{}
 	}
 	var src secrets.Source
 	var err error
-	if cfg.Host.SecretsProvider == "aws" {
+	switch cfg.Host.Provider() {
+	case config.ProviderAWS:
 		src, err = secrets.AWSFromEnv(filepath.Join(configDir, "identity.env"))
-	} else {
+	case config.ProviderEnv:
+		src = secrets.Env{}
+	case config.ProviderKubernetes:
+		src, err = secrets.KubeFromPod()
+	default:
 		src, err = secrets.FromEnv(filepath.Join(configDir, "identity.env"))
 	}
 	if err != nil {
@@ -86,7 +97,7 @@ func NewStore(cfg *config.Config, app *config.App, sec secrets.Set) (storage.Sto
 		missing = append(missing, SecretS3Secret)
 	}
 	if len(missing) > 0 {
-		return nil, fmt.Errorf("secrets not found in Infisical: %s", strings.Join(missing, ", "))
+		return nil, fmt.Errorf("secrets not found in the secrets provider: %s", strings.Join(missing, ", "))
 	}
 	return storage.Retrying{Store: storage.NewS3(storage.S3Config{
 		Endpoint: cfg.Host.S3.Endpoint, Region: cfg.Host.S3.Region, Bucket: app.Bucket,
