@@ -1,0 +1,7 @@
+.git
+.github
+dist
+docs
+*.md
+*.patch
+coverage.out

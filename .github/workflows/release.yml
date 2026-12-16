@@ -1,6 +1,8 @@
 # Push a tag like v1.2.3 (or v1.2.3-rc.1 for a pre-release) to publish linux binaries.
 # Installers download a binary plus checksums.txt and verify one against the other, so the asset
 # names below (backstash_linux_<arch>, checksums.txt) are a stable contract: do not rename them.
+# The same tag also publishes ghcr.io/<owner>/backstash:<tag>-pg<N>, one image per Postgres major
+# (pg_dump must match the server); the newest major is also published as the bare <tag>.
 name: Release
 
 on:
@@ -108,3 +110,61 @@ jobs:
           chmod +x backstash_linux_amd64
           [ "$(./backstash_linux_amd64 version)" = "backstash $GITHUB_REF_NAME" ]
           gh attestation verify backstash_linux_amd64 --repo "$GITHUB_REPOSITORY"
+
+  # One image per Postgres major, built after the release exists. Pre-releases get only the -pgN tags.
+  image:
+    name: Image (Postgres ${{ matrix.pg }})
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io
+      id-token: write # sign the provenance attestation
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [15, 16, 17]
+    env:
+      NEWEST_PG: 17 # also published as the bare <tag>
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image tags
+        id: tags
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags="$image:$GITHUB_REF_NAME-pg${{ matrix.pg }}"
+          if [[ "${{ matrix.pg }}" == "$NEWEST_PG" && "$GITHUB_REF_NAME" != *-* ]]; then
+            tags+=$'\n'"$image:$GITHUB_REF_NAME"
+          fi
+          { echo "image=$image"; echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            PG_MAJOR=${{ matrix.pg }}
+            VERSION=${{ github.ref_name }}
+      - name: Attest image provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ${{ steps.tags.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Run the pushed image
+        run: |
+          image="${{ steps.tags.outputs.image }}:$GITHUB_REF_NAME-pg${{ matrix.pg }}"
+          [ "$(docker run --rm "$image" version)" = "backstash $GITHUB_REF_NAME" ]
+          docker run --rm --entrypoint pg_dump "$image" --version | grep -q "PostgreSQL) ${{ matrix.pg }}\."
+          docker run --rm --entrypoint kubectl "$image" version --client
