@@ -135,6 +135,7 @@ type Host struct {
 	MetricsDir        string `yaml:"metrics_dir"`        // write Prometheus textfile metrics here
 	SecretsCacheDays  int    `yaml:"secrets_cache_days"` // reuse last-good secrets for this long if the provider is down; 0 = off
 	MaxPrune          *int   `yaml:"max_prune"`          // most backups one prune may delete (default 10, 0 = no limit)
+	CheckBackups      *bool  `yaml:"check_backups"`      // prove every dump is readable right after it is taken
 
 	Topics map[string]Topic `yaml:"topics"` // named subscriber lists for alarm notifications
 	Alarm  Alarm            `yaml:"alarm"`
@@ -209,6 +210,7 @@ type App struct {
 	HeartbeatURL  string   `yaml:"heartbeat_url"` // overrides the host value
 	AgeRecipient  string   `yaml:"age_recipient"` // overrides the host value
 	AlarmTopics   []string `yaml:"alarm_topics"`  // overrides alarm.topics; [] turns the alarm off for this app
+	CheckBackups  *bool    `yaml:"check_backups"` // overrides the host value
 
 	// Labels tell backups apart (backup --label predeploy) and may carry their own retention.
 	Labels map[string]Label `yaml:"labels"`
@@ -287,6 +289,17 @@ func (cfg *Config) Retention(app *App) int {
 		return *cfg.Host.RetentionDays
 	}
 	return DefaultRetentionDays
+}
+
+// CheckBackups reports whether every backup is checked right after the dump (app, then host; default off).
+func (cfg *Config) CheckBackups(app *App) bool {
+	switch {
+	case app.CheckBackups != nil:
+		return *app.CheckBackups
+	case cfg.Host.CheckBackups != nil:
+		return *cfg.Host.CheckBackups
+	}
+	return false
 }
 
 // RetentionFor is the retention in days for backups taken with label: the label's own, else Retention.

@@ -559,3 +559,36 @@ func TestLabelKeepsItsOwnFolderAndRetention(testState *testing.T) {
 		testState.Errorf("deleted %v, want only the labeled backup past its own retention", memoryStore.deleted)
 	}
 }
+
+func TestCheckedBackupThatCannotBeListedIsNotUploaded(testState *testing.T) {
+	fakeExec := happy()
+	dump := fakeExec.Handler
+	fakeExec.Handler = func(cmd execx.Cmd) error {
+		if slices.Contains(cmd.Args, "pg_restore") {
+			return errors.New("pg_restore failed (exit 1): not a valid archive")
+		}
+		return dump(cmd)
+	}
+	depsInstance, memoryStore, _ := setup(testState, fakeExec, "")
+	rep := depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}, Check: true})
+	if !rep.Failed() || !strings.Contains(rep.Targets[0].Err.Error(), "failed its check") {
+		testState.Fatalf("report: %+v", rep)
+	}
+	if len(memoryStore.data) != 0 {
+		testState.Errorf("uploaded despite the failed check: %v", keysOf(memoryStore.data))
+	}
+	if left, _ := os.ReadDir(depsInstance.Target.StagingDir); len(left) != 1 || left[0].Name() != ".lock" {
+		testState.Errorf("the unreadable dump must be removed: %v", left)
+	}
+}
+
+func TestCheckBackupsConfigTurnsTheCheckOn(testState *testing.T) {
+	fakeExec := happy()
+	depsInstance, _, _ := setup(testState, fakeExec, "")
+	on := true
+	depsInstance.App.CheckBackups = &on
+	depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}})
+	if !slices.ContainsFunc(fakeExec.Calls, func(cmd execx.Cmd) bool { return slices.Contains(cmd.Args, "pg_restore") }) {
+		testState.Errorf("pg_restore --list was not run: %+v", fakeExec.Calls)
+	}
+}

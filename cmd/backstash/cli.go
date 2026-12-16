@@ -31,7 +31,7 @@ func (client *cli) dispatch(ctx context.Context, cmd string, opts options) int {
 		return client.validate(ctx, opts.arg(0))
 	case "backup":
 		return client.withOneApp(ctx, cmd, opts, func(deps *run.Deps, notifier run.Notifier) int {
-			return client.finish(ctx, notifier, deps.Backup(ctx, run.BackupOpts{Only: opts.only, Keep: opts.keep}))
+			return client.finish(ctx, notifier, deps.Backup(ctx, run.BackupOpts{Only: opts.only, Keep: opts.keep, Check: opts.check}))
 		})
 	case "prune":
 		return client.withOneApp(ctx, cmd, opts, func(deps *run.Deps, notifier run.Notifier) int {

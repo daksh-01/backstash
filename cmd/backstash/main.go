@@ -24,7 +24,7 @@ Usage:
   backstash [--config-dir DIR] <command> [args]
 
 Commands:
-  backup   <app> [--env prod] [--only postgres,redis,files] [--keep] [--label NAME]
+  backup   <app> [--env prod] [--only postgres,redis,files] [--keep] [--check] [--label NAME]
   restore  <app> <postgres|redis|files> [NAME] [--env prod] [--yes] [--label NAME]
   list     <app> [--env prod] [--only ...] [--label NAME]
   prune    <app> [--env prod] [--dry-run] [--force] [--label NAME]
@@ -63,6 +63,7 @@ type options struct {
 	env       string
 	only      []config.Kind
 	keep, yes bool
+	check     bool
 	dryRun    bool
 	force     bool
 	label     string
@@ -115,6 +116,7 @@ func realMain(args []string, in io.Reader, out, errw io.Writer) (code int) {
 	fs.StringVar(&opts.env, "env", config.DefaultEnvironment, "environment")
 	only := fs.String("only", "", "comma-separated targets")
 	fs.BoolVar(&opts.keep, "keep", false, "backup: keep the local copy after upload")
+	fs.BoolVar(&opts.check, "check", false, "backup: prove each dump is readable before uploading it")
 	fs.BoolVar(&opts.yes, "yes", false, "restore: skip the confirmation prompt")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "prune: show what would be deleted, delete nothing")
 	fs.BoolVar(&opts.force, "force", false, "prune: lift the max_prune safety limit")

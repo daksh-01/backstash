@@ -83,8 +83,9 @@ func (deps *Deps) readLine() (string, error) {
 
 // BackupOpts selects what a backup run does.
 type BackupOpts struct {
-	Only []config.Kind // empty means every configured target
-	Keep bool          // keep the local copy after upload
+	Only  []config.Kind // empty means every configured target
+	Keep  bool          // keep the local copy after upload
+	Check bool          // prove the dump is readable before uploading it (also on when check_backups is set)
 }
 
 func (deps *Deps) kinds(only []config.Kind) ([]config.Kind, error) {
@@ -194,6 +195,15 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 		return res
 	}
 	log.Info("dumped", "file", art.Name, "bytes", art.Size)
+	if options.Check || deps.Cfg.CheckBackups(deps.App) {
+		if err := deps.check(ctx, kind, art.Path); err != nil {
+			_ = os.Remove(art.Path) // a dump that cannot be read must never be uploaded or kept
+			log.Error("backup check failed", "err", err)
+			res.Err = fmt.Errorf("%s failed its check and was not uploaded: %w", art.Name, err)
+			return res
+		}
+		log.Info("checked", "file", art.Name)
+	}
 
 	if recipient := deps.Cfg.Recipient(deps.App); recipient != "" {
 		if art, err = deps.seal(art, recipient); err != nil {
@@ -229,6 +239,19 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 	}
 	res.Pruned = len(pruned)
 	return res
+}
+
+// check proves a freshly taken dump is readable, without touching any live database:
+// pg_restore --list for Postgres, the RDB header for Redis, a full read of the archive for files.
+func (deps *Deps) check(ctx context.Context, kind config.Kind, path string) error {
+	switch kind {
+	case config.Postgres:
+		return deps.Target.ListPostgres(ctx, deps.App.Postgres, path)
+	case config.Redis:
+		return target.ValidateRDB(path)
+	default:
+		return target.VerifyFiles(path)
+	}
 }
 
 // seal encrypts the staged dump for recipient and removes the plaintext, so only ciphertext is
