@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"backstash/internal/config"
 	"backstash/internal/runlog"
@@ -24,7 +25,8 @@ Usage:
   backstash [--config-dir DIR] <command> [args]
 
 Commands:
-  backup   <app> [--env prod] [--only postgres,redis,files] [--keep] [--check] [--label NAME]
+  backup   <app> [--env prod] [--only postgres,redis,files] [--keep] [--check] [--wait] [--label NAME]
+           backup <app> --require-fresh 10m   gate: exit 1 unless a backup newer than 10m exists
   restore  <app> <postgres|redis|files> [NAME] [--env prod] [--yes] [--label NAME]
   list     <app> [--env prod] [--only ...] [--label NAME]
   prune    <app> [--env prod] [--dry-run] [--force] [--label NAME]
@@ -64,6 +66,9 @@ type options struct {
 	only      []config.Kind
 	keep, yes bool
 	check     bool
+	wait      bool
+	waitFor   time.Duration
+	fresh     time.Duration
 	dryRun    bool
 	force     bool
 	label     string
@@ -117,6 +122,9 @@ func realMain(args []string, in io.Reader, out, errw io.Writer) (code int) {
 	only := fs.String("only", "", "comma-separated targets")
 	fs.BoolVar(&opts.keep, "keep", false, "backup: keep the local copy after upload")
 	fs.BoolVar(&opts.check, "check", false, "backup: prove each dump is readable before uploading it")
+	fs.BoolVar(&opts.wait, "wait", false, "backup: wait for the kubernetes Postgres pod to be Ready first (see --wait-timeout)")
+	fs.DurationVar(&opts.waitFor, "wait-timeout", 5*time.Minute, "backup: how long --wait waits")
+	fs.DurationVar(&opts.fresh, "require-fresh", 0, "backup: take no backup; exit 1 unless every target has one newer than this (e.g. 10m)")
 	fs.BoolVar(&opts.yes, "yes", false, "restore: skip the confirmation prompt")
 	fs.BoolVar(&opts.dryRun, "dry-run", false, "prune: show what would be deleted, delete nothing")
 	fs.BoolVar(&opts.force, "force", false, "prune: lift the max_prune safety limit")

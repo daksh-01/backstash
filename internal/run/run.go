@@ -85,6 +85,7 @@ func (deps *Deps) readLine() (string, error) {
 type BackupOpts struct {
 	Only  []config.Kind // empty means every configured target
 	Keep  bool          // keep the local copy after upload
+	Wait  time.Duration // kubernetes Postgres: wait up to this long for the pod to be Ready first; 0 = don't
 	Check bool          // prove the dump is readable before uploading it (also on when check_backups is set)
 }
 
@@ -180,6 +181,15 @@ func (deps *Deps) backupOne(ctx context.Context, kind config.Kind, options Backu
 			res.Err = fmt.Errorf("unexpected error: %v (see the run log)", panicVal)
 		}
 	}()
+
+	if kind == config.Postgres && options.Wait > 0 && deps.App.Postgres.Mode == config.ModeKubernetes {
+		log.Info("waiting for the postgres pod", "pod", deps.App.Postgres.Pod, "up to", options.Wait)
+		if err := deps.Target.WaitPod(ctx, deps.App.Postgres, options.Wait); err != nil {
+			log.Error("pod not ready", "err", err)
+			res.Err = err
+			return res
+		}
+	}
 
 	// History is read once: it sizes the free-space check and the size sanity check.
 	history, _ := deps.Store.List(ctx, deps.prefix(kind))

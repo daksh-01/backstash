@@ -28,6 +28,7 @@ type Deps struct {
 	Secrets    secrets.Set
 	StagingDir string
 	Now        func() time.Time
+	Sleep      func(time.Duration) // nil means time.Sleep; tests replace it
 }
 
 // Artifact is a finished local backup file.

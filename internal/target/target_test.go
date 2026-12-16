@@ -380,3 +380,50 @@ func TestPostgresKubernetesDoesNotNeedPassword(testState *testing.T) {
 		testState.Fatal(err)
 	}
 }
+
+func TestWaitPodBuildsKubectlWait(testState *testing.T) {
+	fakeExec := &execx.Fake{}
+	pg := &config.PostgresTarget{Namespace: "first-app", Pod: "postgres-0"}
+	if err := deps(testState, fakeExec).WaitPod(context.Background(), pg, 90*time.Second); err != nil {
+		testState.Fatal(err)
+	}
+	want := []string{"wait", "--for=condition=Ready", "pod/postgres-0", "-n", "first-app", "--timeout=90s"}
+	if got := fakeExec.Calls[0]; got.Name != "kubectl" || !slices.Equal(got.Args, want) {
+		testState.Errorf("got %s %v", got.Name, got.Args)
+	}
+}
+
+func TestWaitPodRetriesUntilThePodExistsThenGivesUp(testState *testing.T) {
+	now := fixedNow
+	notFound := errors.New(`kubectl failed (exit 1): Error from server (NotFound): pods "postgres-0" not found`)
+	for _, tc := range []struct {
+		name      string
+		appearsAt int // call number at which the pod exists; 0 = never
+		wantErr   bool
+	}{{"appears", 3, false}, {"never appears", 0, true}} {
+		now = fixedNow
+		calls := 0
+		fakeExec := &execx.Fake{Handler: func(execx.Cmd) error {
+			calls++
+			if tc.appearsAt != 0 && calls >= tc.appearsAt {
+				return nil
+			}
+			return notFound
+		}}
+		d := deps(testState, fakeExec)
+		d.Now = func() time.Time { return now }
+		d.Sleep = func(wait time.Duration) { now = now.Add(wait) }
+		err := d.WaitPod(context.Background(), &config.PostgresTarget{Namespace: "n", Pod: "postgres-0"}, 30*time.Second)
+		if (err != nil) != tc.wantErr || (err != nil && !strings.Contains(err.Error(), "not ready")) {
+			testState.Errorf("%s: err=%v", tc.name, err)
+		}
+	}
+}
+
+func TestWaitPodDoesNotRetryOtherErrors(testState *testing.T) {
+	fakeExec := &execx.Fake{Handler: func(execx.Cmd) error { return errors.New("timed out waiting for the condition") }}
+	err := deps(testState, fakeExec).WaitPod(context.Background(), &config.PostgresTarget{Namespace: "n", Pod: "p"}, time.Minute)
+	if err == nil || len(fakeExec.Calls) != 1 {
+		testState.Errorf("err=%v calls=%d", err, len(fakeExec.Calls))
+	}
+}

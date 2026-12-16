@@ -592,3 +592,40 @@ func TestCheckBackupsConfigTurnsTheCheckOn(testState *testing.T) {
 		testState.Errorf("pg_restore --list was not run: %+v", fakeExec.Calls)
 	}
 }
+
+func TestFreshGate(testState *testing.T) {
+	depsInstance, memoryStore, _ := setup(testState, happy(), "")
+	memoryStore.put("myapp/prod/postgres/myapp-20261123-015500.dump", "x", 5*time.Minute)
+	memoryStore.put("myapp/prod/redis/redis-20261122-020000.rdb", "x", 24*time.Hour)
+	memoryStore.put("myapp/prod/postgres-predeploy/myapp-20261123-020000.dump", "x", 5*time.Second) // other label: not counted
+	rep := depsInstance.Fresh(context.Background(), []config.Kind{config.Postgres, config.Redis, config.Files}, 10*time.Minute)
+	if !rep.Silent || len(rep.Targets) != 3 {
+		testState.Fatalf("report: %+v", rep)
+	}
+	if rep.Targets[0].Err != nil || rep.Targets[0].Name != "myapp-20261123-015500.dump" {
+		testState.Errorf("fresh postgres: %+v", rep.Targets[0])
+	}
+	if err := rep.Targets[1].Err; err == nil || !strings.Contains(err.Error(), "24h0m0s old (limit 10m0s)") {
+		testState.Errorf("stale redis: %v", err)
+	}
+	if err := rep.Targets[2].Err; err == nil || !strings.Contains(err.Error(), "no backup found") {
+		testState.Errorf("empty files: %v", err)
+	}
+	depsInstance.Label = "predeploy"
+	if rep := depsInstance.Fresh(context.Background(), []config.Kind{config.Postgres}, 10*time.Minute); rep.Failed() {
+		testState.Errorf("label gate: %+v", rep)
+	}
+	if len(depsInstance.Target.Run.(*execx.Fake).Calls) != 0 || len(memoryStore.deleted) != 0 {
+		testState.Error("a gate must run nothing and delete nothing")
+	}
+}
+
+func TestBackupWaitsForTheKubernetesPodFirst(testState *testing.T) {
+	fakeExec := happy()
+	depsInstance, _, _ := setup(testState, fakeExec, "")
+	depsInstance.App.Postgres = &config.PostgresTarget{Mode: config.ModeKubernetes, Namespace: "n", Pod: "postgres-0", User: "u", Database: "d"}
+	rep := depsInstance.Backup(context.Background(), BackupOpts{Only: []config.Kind{config.Postgres}, Wait: time.Minute})
+	if rep.Failed() || fakeExec.Calls[0].Name != "kubectl" || fakeExec.Calls[0].Args[0] != "wait" {
+		testState.Fatalf("report=%+v first call=%v", rep, fakeExec.Calls[0])
+	}
+}
