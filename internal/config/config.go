@@ -128,7 +128,7 @@ type Host struct {
 	AlertEmailTo      string `yaml:"alert_email_to"`
 	RetentionDays     *int   `yaml:"retention_days"`
 	SharedSecretsPath string `yaml:"shared_secrets_path"`
-	SecretsProvider   string `yaml:"secrets_provider"` // infisical (default) or aws
+	SecretsProvider   string `yaml:"secrets_provider"` // infisical (default), aws, env or kubernetes
 	StagingDir        string `yaml:"staging_dir"`
 	HeartbeatURL      string `yaml:"heartbeat_url"`      // pinged after each backup; "/fail" is appended on failure
 	AgeRecipient      string `yaml:"age_recipient"`      // age public key: encrypt every backup before upload
@@ -138,6 +138,34 @@ type Host struct {
 
 	Topics map[string]Topic `yaml:"topics"` // named subscriber lists for alarm notifications
 	Alarm  Alarm            `yaml:"alarm"`
+}
+
+// Secrets providers.
+const (
+	ProviderInfisical  = "infisical"  // the default
+	ProviderAWS        = "aws"        // AWS Secrets Manager
+	ProviderEnv        = "env"        // the process environment (a pod's envFrom)
+	ProviderKubernetes = "kubernetes" // a Kubernetes Secret, read with the pod's ServiceAccount
+)
+
+// Provider is the effective secrets provider.
+func (host Host) Provider() string { return cmp.Or(host.SecretsProvider, ProviderInfisical) }
+
+var kubeSecretRe = regexp.MustCompile(`^([a-z0-9][a-z0-9.-]*/)?[a-z0-9][a-z0-9.-]*$`)
+
+// checkSecretsPath checks a secrets path for the shape the provider expects.
+func checkSecretsPath(probs *problems, key, path, provider string) {
+	switch provider {
+	case ProviderKubernetes:
+		if !kubeSecretRe.MatchString(path) {
+			probs.addf("%s must be <namespace>/<secret> or <secret> for the kubernetes provider (got %q)", key, path)
+		}
+	case ProviderEnv: // ignored: every variable of the process is read
+	default:
+		if !strings.HasPrefix(path, "/") {
+			probs.addf("%s must start with '/' (got %q)", key, path)
+		}
+	}
 }
 
 // Topic is a named list of subscribers, like an SNS topic: every subscriber hears every message.
@@ -395,7 +423,7 @@ func Load(dir string) (*Config, error) {
 			continue
 		}
 		app.applyDefaults()
-		errs = append(errs, app.validate()...)
+		errs = append(errs, app.validate(cfg.Host.Provider())...)
 		topicProbs := problems{file: filePath}
 		cfg.Host.checkTopicRefs(&topicProbs, "alarm_topics", app.AlarmTopics)
 		errs = append(errs, topicProbs.errs...)
@@ -466,11 +494,11 @@ func (host *Host) validate(path string) []error {
 		probs.addf("smtp.host is set but alert_email_to is not")
 	}
 	host.validateTopics(&probs)
-	if host.SharedSecretsPath != "" && !strings.HasPrefix(host.SharedSecretsPath, "/") {
-		probs.addf("shared_secrets_path must start with '/' (got %q)", host.SharedSecretsPath)
+	if p := host.SecretsProvider; !slices.Contains([]string{"", ProviderInfisical, ProviderAWS, ProviderEnv, ProviderKubernetes}, p) {
+		probs.addf("secrets_provider must be infisical, aws, env or kubernetes (got %q)", p)
 	}
-	if p := host.SecretsProvider; p != "" && p != "infisical" && p != "aws" {
-		probs.addf("secrets_provider must be infisical or aws (got %q)", p)
+	if host.SharedSecretsPath != "" {
+		checkSecretsPath(&probs, "shared_secrets_path", host.SharedSecretsPath, host.Provider())
 	}
 	if host.MaxPrune != nil && *host.MaxPrune < 0 {
 		probs.addf("max_prune must be >= 0")
@@ -545,7 +573,7 @@ func validateShared(probs *problems, heartbeat, recipient string) {
 	}
 }
 
-func (app *App) validate() []error {
+func (app *App) validate(provider string) []error {
 	probs := problems{file: app.File}
 	if !slugRe.MatchString(app.Name) {
 		probs.addf("app %q must be lowercase letters, digits and dashes", app.Name)
@@ -556,10 +584,11 @@ func (app *App) validate() []error {
 	if app.Bucket == "" {
 		probs.addf("bucket is required")
 	}
-	if app.SecretsPath == "" {
+	switch {
+	case app.SecretsPath != "":
+		checkSecretsPath(&probs, "secrets_path", app.SecretsPath, provider)
+	case provider != ProviderEnv:
 		probs.addf("secrets_path is required")
-	} else if !strings.HasPrefix(app.SecretsPath, "/") {
-		probs.addf("secrets_path must start with '/' (got %q)", app.SecretsPath)
 	}
 	if app.RetentionDays != nil && *app.RetentionDays < 0 {
 		probs.addf("retention_days must be >= 0")

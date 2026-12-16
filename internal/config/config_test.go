@@ -320,3 +320,29 @@ func TestEnvConfigIsStrict(testState *testing.T) {
 		testState.Errorf("got %v", err)
 	}
 }
+
+func TestSecretsProvidersAndPaths(testState *testing.T) {
+	const app = `
+app: a
+bucket: b
+%s
+postgres: {mode: docker, container: pg, user: u, database: d}
+`
+	for _, tc := range []struct{ name, host, path, wantErr string }{
+		{"env needs no path", "secrets_provider: env", "", ""},
+		{"kubernetes ns/name", "secrets_provider: kubernetes", "secrets_path: ns/backup", ""},
+		{"kubernetes bare name", "secrets_provider: kubernetes", "secrets_path: backup", ""},
+		{"kubernetes rejects slash path", "secrets_provider: kubernetes", "secrets_path: /backstash/x", "namespace>/<secret>"},
+		{"kubernetes needs a path", "secrets_provider: kubernetes", "", "secrets_path is required"},
+		{"aws still needs a slash", "secrets_provider: aws", "secrets_path: x", "must start with '/'"},
+		{"unknown provider", "secrets_provider: vault", "", "must be infisical, aws, env or kubernetes"},
+	} {
+		dir := testState.TempDir()
+		write(testState, dir, "config.yml", tc.host+"\n")
+		write(testState, dir, "apps.d/a.yml", strings.Replace(app, "%s", tc.path, 1))
+		_, err := Load(dir)
+		if (tc.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tc.wantErr)) {
+			testState.Errorf("%s: err=%v, want %q", tc.name, err, tc.wantErr)
+		}
+	}
+}

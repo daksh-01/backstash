@@ -30,6 +30,12 @@ const (
 // SecretPaths are the secret names (AWS) or folders (Infisical) for an app: shared first, then the app (app wins).
 func SecretPaths(cfg *config.Config, app *config.App) []string {
 	shared := cfg.Host.SharedSecretsPath
+	switch cfg.Host.Provider() {
+	case config.ProviderEnv:
+		return []string{"env"} // the path is ignored: one read of the whole environment
+	case config.ProviderKubernetes:
+		return []string{shared, app.SecretsPath} // no default shared Secret; an empty path is skipped
+	}
 	if shared == "" {
 		shared = sharedSecretsPath
 	}
@@ -43,9 +49,14 @@ func Open(ctx context.Context, cfg *config.Config, app *config.App, configDir st
 	}
 	var src secrets.Source
 	var err error
-	if cfg.Host.SecretsProvider == "aws" {
+	switch cfg.Host.Provider() {
+	case config.ProviderAWS:
 		src, err = secrets.AWSFromEnv(filepath.Join(configDir, "identity.env"))
-	} else {
+	case config.ProviderEnv:
+		src = secrets.Env{}
+	case config.ProviderKubernetes:
+		src, err = secrets.KubeFromPod()
+	default:
 		src, err = secrets.FromEnv(filepath.Join(configDir, "identity.env"))
 	}
 	if err != nil {
