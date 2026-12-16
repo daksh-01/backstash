@@ -35,9 +35,12 @@ func (deps *Deps) requiredSecrets() []string {
 func (deps *Deps) requiredTools() []string {
 	var tools []string
 	need := func(mode config.Mode, hostTools ...string) {
-		if mode == config.ModeDocker {
+		switch mode {
+		case config.ModeDocker:
 			tools = append(tools, "docker")
-		} else {
+		case config.ModeKubernetes:
+			tools = append(tools, "kubectl")
+		default:
 			tools = append(tools, hostTools...)
 		}
 	}
@@ -82,6 +85,20 @@ func (deps *Deps) containerRunning(ctx context.Context, name string) error {
 	return err
 }
 
+// podRunning asks kubectl; a wrong pod name should fail at setup, not at 2am.
+func (deps *Deps) podRunning(ctx context.Context, pg *config.PostgresTarget) error {
+	args := []string{"get", "pod", "-n", pg.Namespace, pg.Pod, "-o", "jsonpath={.status.phase}"}
+	if pg.Kubeconfig != "" {
+		args = append([]string{"--kubeconfig", pg.Kubeconfig}, args...)
+	}
+	var out bytes.Buffer
+	err := deps.Target.Run.Run(ctx, execx.Cmd{Name: "kubectl", Args: args, Stdout: &out})
+	if err == nil && strings.TrimSpace(out.String()) != "Running" {
+		err = errors.New("pod exists but is not running")
+	}
+	return err
+}
+
 // Validate checks everything a backup needs without writing anything to the bucket:
 // secrets present, tools installed for the configured modes, containers running, bucket reachable.
 func (deps *Deps) Validate(ctx context.Context, sec secrets.Set, lookPath func(string) (string, error)) []Check {
@@ -105,6 +122,11 @@ func (deps *Deps) Validate(ctx context.Context, sec secrets.Set, lookPath func(s
 	if _, err := lookPath("docker"); err == nil && deps.Target.Run != nil {
 		for _, name := range deps.containers() {
 			add("container "+name, deps.containerRunning(ctx, name))
+		}
+	}
+	if pg := deps.App.Postgres; pg != nil && pg.Mode == config.ModeKubernetes && deps.Target.Run != nil {
+		if _, err := lookPath("kubectl"); err == nil {
+			add("pod "+pg.Namespace+"/"+pg.Pod, deps.podRunning(ctx, pg))
 		}
 	}
 	if deps.Store != nil {

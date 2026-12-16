@@ -520,3 +520,23 @@ func TestAlarmIsOffWithoutTopicsAndPublishFailuresAreLogged(testState *testing.T
 		testState.Errorf("logs: %s", logs.String())
 	}
 }
+
+func TestValidateChecksKubernetesPod(testState *testing.T) {
+	fakeExec := &execx.Fake{Handler: func(cmd execx.Cmd) error {
+		_, _ = io.WriteString(cmd.Stdout, "Pending")
+		return nil
+	}}
+	depsInstance, _, _ := setup(testState, fakeExec, "")
+	depsInstance.App.Postgres = &config.PostgresTarget{Mode: config.ModeKubernetes, Namespace: "first-app", Pod: "postgres-0", User: "u", Database: "d"}
+	have := func(string) (string, error) { return "/bin/x", nil }
+	got := map[string]error{}
+	for _, checkItem := range depsInstance.Validate(context.Background(), secrets.Set{SecretS3KeyID: "a", SecretS3Secret: "b"}, have) {
+		got[checkItem.Name] = checkItem.Err
+	}
+	if err := got["pod first-app/postgres-0"]; err == nil || !strings.Contains(err.Error(), "not running") {
+		testState.Errorf("pending pod not flagged: %v", err)
+	}
+	if _, ok := got["tool kubectl"]; !ok {
+		testState.Error("kubectl not required")
+	}
+}
