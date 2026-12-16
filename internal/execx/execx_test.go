@@ -3,6 +3,7 @@ package execx
 import (
 	"bytes"
 	"context"
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -75,5 +76,27 @@ func TestInPodMinimal(testState *testing.T) {
 	want := []string{"exec", "-n", "ns", "pod", "--", "pg_dump", "-Fc"}
 	if !slices.Equal(got.Args, want) {
 		testState.Errorf("got %v", got.Args)
+	}
+}
+
+func TestInPodSecretsTravelOverStdinBeforeRealStdin(testState *testing.T) {
+	in := Cmd{Name: "pg_restore", Args: []string{"-d", "db"}, Secret: []string{"PGPASSWORD=hunter2"}, Stdin: strings.NewReader("DUMP")}
+	got := InPod("ns", "pod", "", "", in)
+	want := []string{"exec", "-i", "-n", "ns", "pod", "--", "sh", "-c",
+		`IFS= read -r PGPASSWORD; export PGPASSWORD; exec "$@"`, "sh", "pg_restore", "-d", "db"}
+	if !slices.Equal(got.Args, want) {
+		testState.Errorf("got %v", got.Args)
+	}
+	if strings.Contains(strings.Join(got.Args, " "), "hunter2") {
+		testState.Error("secret leaked into argv")
+	}
+	if body, _ := io.ReadAll(got.Stdin); string(body) != "hunter2\nDUMP" {
+		testState.Errorf("stdin = %q", body)
+	}
+}
+
+func TestInPodWithoutKubeconfigUsesServiceAccount(testState *testing.T) {
+	if got := InPod("ns", "pod", "", "", Cmd{Name: "pg_dump"}); slices.Contains(got.Args, "--kubeconfig") {
+		testState.Errorf("must rely on the in-cluster ServiceAccount: %v", got.Args)
 	}
 }

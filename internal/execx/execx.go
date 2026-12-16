@@ -16,9 +16,12 @@ import (
 // Cmd is one process to run. Env holds extra KEY=VALUE pairs on top of our own environment,
 // which is how passwords reach tools without ever appearing in argv.
 type Cmd struct {
-	Name   string
-	Args   []string
-	Env    []string
+	Name string
+	Args []string
+	Env  []string
+	// Secret holds KEY=VALUE pairs that InPod delivers over stdin instead of argv. Values must not
+	// contain a newline. Other runners ignore it, so only set it for commands that go through InPod.
+	Secret []string
 	Stdin  io.Reader
 	Stdout io.Writer
 }
@@ -41,15 +44,29 @@ func InContainer(container string, cmd Cmd) Cmd {
 
 // InPod rewrites c to run inside a Kubernetes pod through `kubectl exec`. kubectl cannot forward
 // the caller's environment, so c.Env is passed through `env NAME=VALUE` in argv, where it is visible
-// to `ps` on this host: callers must not put secrets in c.Env. `-i` is added only when c has stdin.
-// container and kubeconfig may be empty.
+// to `ps` on this host: callers must not put secrets in c.Env. Put them in c.Secret instead: they are
+// written as the first lines of stdin and a small `sh` wrapper reads them into the environment, so
+// the pod needs `sh` and the values never reach argv. `-i` is added when c has stdin or secrets.
+// container and kubeconfig may be empty; with no kubeconfig kubectl uses the pod's ServiceAccount.
 func InPod(namespace, pod, container, kubeconfig string, cmd Cmd) Cmd {
 	var args []string
 	if kubeconfig != "" {
 		args = append(args, "--kubeconfig", kubeconfig)
 	}
 	args = append(args, "exec")
-	if cmd.Stdin != nil {
+	stdin := cmd.Stdin
+	if len(cmd.Secret) > 0 {
+		var lines strings.Builder
+		for _, kv := range cmd.Secret {
+			lines.WriteString(strings.SplitN(kv, "=", 2)[1] + "\n")
+		}
+		if stdin != nil {
+			stdin = io.MultiReader(strings.NewReader(lines.String()), stdin)
+		} else {
+			stdin = strings.NewReader(lines.String())
+		}
+	}
+	if stdin != nil {
 		args = append(args, "-i")
 	}
 	args = append(args, "-n", namespace)
@@ -61,8 +78,17 @@ func InPod(namespace, pod, container, kubeconfig string, cmd Cmd) Cmd {
 		args = append(args, "env")
 		args = append(args, cmd.Env...)
 	}
+	if len(cmd.Secret) > 0 {
+		var script strings.Builder
+		for _, kv := range cmd.Secret {
+			name, _, _ := strings.Cut(kv, "=")
+			script.WriteString("IFS= read -r " + name + "; export " + name + "; ")
+		}
+		script.WriteString(`exec "$@"`)
+		args = append(args, "sh", "-c", script.String(), "sh")
+	}
 	args = append(args, cmd.Name)
-	return Cmd{Name: "kubectl", Args: append(args, cmd.Args...), Stdin: cmd.Stdin, Stdout: cmd.Stdout}
+	return Cmd{Name: "kubectl", Args: append(args, cmd.Args...), Stdin: stdin, Stdout: cmd.Stdout}
 }
 
 // Runner runs a Cmd. A non-nil error already carries the tool's stderr.

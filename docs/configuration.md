@@ -66,13 +66,13 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 
 | Key | Meaning |
 |---|---|
-| `mode` | `docker` runs `pg_dump` inside the container (no host client or published port needed). `tcp` runs the host's `pg_dump` against `host:port`, for host-local or remote servers; its major version must **match the server's** (a newer client writes dumps an older server cannot restore). Docker mode always matches, because it uses the container's own tools. `kubernetes` runs `kubectl exec` into the pod and uses the pod's own `pg_dump`, so it matches too, and needs only `kubectl` on the host. It sends no password (kubectl cannot hide environment values from `ps`), so the pod's local socket must trust connections, as the official Postgres image does. Kubernetes mode is for Postgres only |
+| `mode` | `docker` runs `pg_dump` inside the container (no host client or published port needed). `tcp` runs the host's `pg_dump` against `host:port`, for host-local or remote servers; its major version must **match the server's** (a newer client writes dumps an older server cannot restore). Docker mode always matches, because it uses the container's own tools. `kubernetes` runs `kubectl exec` into the pod and uses the pod's own `pg_dump`, so it matches too, and needs only `kubectl` on the host. If a password secret exists it is sent over stdin to a small `sh` wrapper in the pod (never in argv, so `ps` never shows it); without one the pod's local socket must trust connections, as the official Postgres image does. The pod needs `sh`. Kubernetes mode is for Postgres only |
 | `container` | Container name (docker mode); in kubernetes mode, the optional container inside the pod |
 | `namespace`, `pod` | Required in kubernetes mode |
-| `kubeconfig` | Kubernetes mode, optional: passed to `kubectl --kubeconfig` |
+| `kubeconfig` | Kubernetes mode, optional: passed to `kubectl --kubeconfig`. Leave it out inside a pod: kubectl then uses the pod's ServiceAccount |
 | `host`, `port` | tcp mode; port defaults to `5432` |
 | `user`, `database` | Required |
-| `password_secret` | Secret holding the password, default `POSTGRES_PASSWORD`. Required in tcp mode, optional in docker mode, unused in kubernetes mode (the socket inside the official image trusts local connections) |
+| `password_secret` | Secret holding the password, default `POSTGRES_PASSWORD`. Required in tcp mode, optional in docker mode, optional in kubernetes mode (sent over stdin when set; otherwise the socket inside the official image must trust local connections) |
 
 ### `redis`
 

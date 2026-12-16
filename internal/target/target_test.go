@@ -345,18 +345,31 @@ func TestValidateRDB(testState *testing.T) {
 	}
 }
 
-func TestPostgresDumpKubernetesSendsNoPassword(testState *testing.T) {
+func TestPostgresDumpKubernetesSendsPasswordOverStdinNotArgv(testState *testing.T) {
 	fakeExec := &execx.Fake{Handler: writes("PGDMP")}
 	pg := &config.PostgresTarget{Mode: config.ModeKubernetes, Namespace: "first-app", Pod: "postgres-0", User: "app", Database: "appdb"}
 	if _, err := deps(testState, fakeExec).DumpPostgres(context.Background(), pg); err != nil {
 		testState.Fatal(err)
 	}
 	callCmd := fakeExec.Calls[0]
-	want := []string{"exec", "-n", "first-app", "postgres-0", "--", "pg_dump", "-U", "app", "-Fc", "appdb"}
+	want := []string{"exec", "-i", "-n", "first-app", "postgres-0", "--", "sh", "-c",
+		`IFS= read -r PGPASSWORD; export PGPASSWORD; exec "$@"`, "sh", "pg_dump", "-U", "app", "-Fc", "appdb"}
 	if callCmd.Name != "kubectl" || !slices.Equal(callCmd.Args, want) {
 		testState.Errorf("cmd = %s %v", callCmd.Name, callCmd.Args)
 	}
 	noSecretInArgv(testState, callCmd, "pgpass")
+	if got, _ := io.ReadAll(callCmd.Stdin); string(got) != "pgpass\n" {
+		testState.Errorf("stdin = %q, want the password line", got)
+	}
+}
+
+func TestPostgresKubernetesRejectsPasswordWithNewline(testState *testing.T) {
+	targetDeps := deps(testState, &execx.Fake{Handler: writes("PGDMP")})
+	targetDeps.Secrets = secrets.Set{"POSTGRES_PASSWORD": "a\nb"}
+	pg := &config.PostgresTarget{Mode: config.ModeKubernetes, Namespace: "n", Pod: "p", User: "u", Database: "d"}
+	if _, err := targetDeps.DumpPostgres(context.Background(), pg); err == nil || !strings.Contains(err.Error(), "line break") {
+		testState.Errorf("got %v", err)
+	}
 }
 
 func TestPostgresKubernetesDoesNotNeedPassword(testState *testing.T) {
