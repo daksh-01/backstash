@@ -1,7 +1,8 @@
 # Secrets
 
 BackStash reads every secret from AWS Secrets Manager on each run. Nothing sensitive goes in `config.yml`
-or `apps.d/*.yml`. (Infisical is also supported: see [Configuration](configuration.md#secrets-infisical).)
+or `apps.d/*.yml`. (Infisical is also supported: see [Configuration](configuration.md#secrets). Inside Kubernetes, backstash can
+read a Kubernetes Secret or the pod's environment instead: see [Kubernetes](kubernetes.md).)
 
 ## 1. Create the secrets
 

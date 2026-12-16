@@ -3,6 +3,11 @@
 Non-secret settings live in YAML. Secrets live in AWS Secrets Manager (or Infisical) and are fetched on every run. Unknown
 YAML keys are an error, and every problem in a file is reported at once.
 
+## Environment variables
+
+`BACKSTASH_HOST_CONFIG` and `BACKSTASH_APP_CONFIG` hold the `config.yml` and one app document inline, for pods
+that take config from a ConfigMap. See [Kubernetes](kubernetes.md).
+
 ## Example
 
 ```
@@ -37,7 +42,8 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `retention_days` | `30` | Host default. `0` turns pruning off |
 | `shared_secrets_path` | `/backstash/shared` | Secret (AWS) or folder (Infisical) every app reads first |
 | `staging_dir` | `~/.local/state/backstash/staging` | Private (0700) local folder backups are written to before upload |
-| `secrets_provider` | `infisical` | `infisical` or `aws` (Secrets Manager) |
+| `secrets_provider` | `infisical` | `aws` (Secrets Manager), `infisical`, `env` (the process environment) or `kubernetes` (a Secret read with the pod's ServiceAccount). See [Kubernetes](kubernetes.md) |
+| `check_backups` | `false` | Prove every dump is readable right after it is taken (`pg_restore --list`, RDB header, archive read). A dump that fails is not uploaded. Overridable per app |
 | `heartbeat_url` | | Dead-man's-switch URL pinged after every backup; `/fail` is appended on failure. Overridable per app |
 | `age_recipient` | | [age](https://age-encryption.org) public key (`age1...`). Encrypts every backup before upload. Overridable per app |
 | `metrics_dir` | | Writes Prometheus textfile metrics here (node_exporter textfile collector) |
@@ -59,7 +65,8 @@ files:    {mode: docker, container: myapp-prod-myapp-1, path: /var/lib/myapp/dat
 | `secrets_path` | yes | Secret (AWS) or folder (Infisical) for this app. Wins over the shared one |
 | `retention_days` | no | Overrides the host value. `0` disables pruning for this app |
 | `slack_channel` | no | Overrides the host channel |
-| `heartbeat_url`, `age_recipient` | no | Override the host values |
+| `heartbeat_url`, `age_recipient`, `check_backups` | no | Override the host values |
+| `labels.<name>.retention_days` | no | Retention for backups taken with `--label <name>` (e.g. `predeploy`), which live in their own folder `<kind>-<name>/`. Falls back to `retention_days` |
 | `alarm_topics` | no | Overrides `alarm.topics` for this app. `[]` turns the alarm off for it |
 
 ### `postgres`
@@ -128,6 +135,7 @@ neither, the AWS default chain (instance or task role, SSO, `~/.aws`). `AWS_ENDP
 <bucket>/<app>/<env>/postgres/<database>-YYYYmmdd-HHMMSS.dump
 <bucket>/<app>/<env>/redis/redis-YYYYmmdd-HHMMSS.rdb
 <bucket>/<app>/<env>/files/<label>-YYYYmmdd-HHMMSS.tar.gz
+<bucket>/<app>/<env>/postgres-predeploy/<database>-YYYYmmdd-HHMMSS.dump   (backup --label predeploy)
 ```
 
 Retention only ever looks inside one `<app>/<env>/<kind>/` folder.
