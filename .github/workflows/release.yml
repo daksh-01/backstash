@@ -17,7 +17,7 @@ jobs:
     name: Verify the tag
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Tag must be semver
@@ -28,7 +28,7 @@ jobs:
         run: |
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
             echo "::error::$GITHUB_REF_NAME is not on main; merge first, then tag"; exit 1; }
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - run: make test
@@ -41,8 +41,8 @@ jobs:
       matrix:
         arch: [amd64, arm64]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
       - name: Build
@@ -52,7 +52,7 @@ jobs:
         run: |
           make build VERSION="$GITHUB_REF_NAME"
           mv dist/backstash "dist/backstash_linux_${{ matrix.arch }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: backstash_linux_${{ matrix.arch }}
           path: dist/backstash_linux_${{ matrix.arch }}
@@ -66,7 +66,7 @@ jobs:
       id-token: write # sign the provenance attestation
       attestations: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
@@ -74,7 +74,7 @@ jobs:
         working-directory: dist
         run: sha256sum backstash_linux_* | tee checksums.txt
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/backstash_linux_*
       - name: Create the release
@@ -94,7 +94,7 @@ jobs:
       contents: read
       attestations: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install with install.sh, the way users do
         run: |
           BACKSTASH_VERSION="$GITHUB_REF_NAME" BACKSTASH_REPO="$GITHUB_REPOSITORY" \
@@ -128,10 +128,10 @@ jobs:
     env:
       NEWEST_PG: 17 # also published as the bare <tag>
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -147,7 +147,7 @@ jobs:
           { echo "image=$image"; echo "tags<<EOF"; echo "$tags"; echo "EOF"; } >> "$GITHUB_OUTPUT"
       - name: Build and push
         id: push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
@@ -157,7 +157,7 @@ jobs:
             PG_MAJOR=${{ matrix.pg }}
             VERSION=${{ github.ref_name }}
       - name: Attest image provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-name: ${{ steps.tags.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
